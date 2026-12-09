@@ -54,15 +54,13 @@ Avoid `docker compose down -v` unless intentionally deleting all data.
 
 ### Public deployment
 
-Use a publicly resolvable domain and TLS reverse proxy (example Caddy configuration below), set SECURE_COOKIE=1 and PUBLIC_URL=https://your-domain, and expose ports 80/443 at the host firewall.
+Use a publicly resolvable domain, set DOMAIN=your-domain.example, SECURE_COOKIE=1 and PUBLIC_URL=https://your-domain.example. Allow ports 80/443 at the host firewall. Start the optional Caddy service with:
 
-```caddyfile
-your-domain.example {
-    reverse_proxy 127.0.0.1:8000
-}
+```bash
+docker compose --profile https up --build -d
 ```
 
-Install Caddy on the host. Do not expose PostgreSQL. Backups must be stored locally in encrypted files and tested for restoration; for example, pipe a database dump into your own encryption tool. The legal pages are placeholders requiring legal review before any public pilot.
+Caddy handles TLS and proxies to the internal app service. Do not expose PostgreSQL. Backups must be stored locally in encrypted files and tested for restoration; for example, pipe a database dump into your own encryption tool. The legal pages are placeholders requiring legal review before any public pilot.
 
 ## Architecture
 

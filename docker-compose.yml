@@ -27,5 +27,18 @@ services:
     depends_on:
       db: {condition: service_healthy}
     command: ["python","-m","app.worker"]
+  caddy:
+    image: caddy:2
+    profiles: [https]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on: [app]
 volumes:
+  caddydata:
+  caddyconfig:
   pgdata:

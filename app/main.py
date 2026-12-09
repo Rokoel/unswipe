@@ -354,7 +354,7 @@ async def venue(r:Request,vid:int):
 def config(r:Request):
     if require(r,True)['role']!='admin': raise HTTPException(403)
     with db() as c: p=settings(c)
-    return page(r,'Настройки',form(r,'/admin/settings',''.join(field(k,k,'text',v) for k,v in p.items())))
+    return page(r,'Настройки','<p><a href="/admin/operators">Управление операторами →</a></p>'+form(r,'/admin/settings',''.join(field(k,k,'text',v) for k,v in p.items())))
 @app.post('/admin/settings')
 async def config_post(r:Request):
     if require(r,True)['role']!='admin': raise HTTPException(403)
@@ -421,3 +421,17 @@ def export(r:Request,name:str):
     with db() as c:
         cursor=c.execute('SELECT * FROM '+name); output=io.StringIO(); w=csv.writer(output); w.writerow([d.name for d in cursor.description]); w.writerows([list(x.values()) for x in cursor])
     return PlainTextResponse(output.getvalue(),media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="{name}.csv"'})
+@app.get('/admin/operators')
+def operators(r:Request):
+    if require(r,True)['role']!='admin': raise HTTPException(403)
+    with db() as c: rows=c.execute("SELECT id,email,role,status FROM users WHERE role IN ('admin','operator') ORDER BY id").fetchall()
+    return page(r,'Команда',form(r,'/admin/operator',field('email','Email','email')+field('password','Пароль','password'),'Добавить оператора')+''.join(f'<article>{e(x["email"])} · {e(x["role"])} · {e(status_label(x["status"]))}</article>' for x in rows))
+@app.post('/admin/operator')
+async def new_operator(r:Request):
+    if require(r,True)['role']!='admin': raise HTTPException(403)
+    f=await r.form()
+    if len(f['password'])<8 or '@' not in f['email']: raise HTTPException(400)
+    with db() as c:
+        u=c.execute("INSERT INTO users(email,password,role,status) VALUES (%s,%s,'operator','active') ON CONFLICT DO NOTHING RETURNING id",(f['email'].strip().lower(),ph.hash(f['password']))).fetchone()
+        if not u: return page(r,'Ошибка','Этот email уже используется.')
+    return red('/admin/operators')
