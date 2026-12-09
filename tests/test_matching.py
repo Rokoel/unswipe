@@ -86,3 +86,30 @@ def test_200_candidates():
     result = match(users, P)
     assert time.monotonic() - start < 5
     assert len(result["standby"]) < 10
+
+
+def test_independent_checker():
+    from matching.constraints import check
+
+    users = [user(i, 2) for i in range(4)]
+    assert not check([{"members": [0, 1]}, {"members": [2, 3]}], users, P)
+    assert "duplicate participant" in check([{"members": [0, 0]}], users, P)
+    assert "unknown participant" in check([{"members": [0, 99]}], users, P)
+    assert "size" in check([{"members": [0]}], users, P)
+    users[1].update(
+        age=90,
+        districts=["west"],
+        goal="networking",
+        excluded=[0],
+        size=6,
+        preferred_gender="m",
+    )
+    errors = check([{"members": [0, 1]}], users, P)
+    assert {
+        "district",
+        "bucket",
+        "age",
+        "safety",
+        "duo preference",
+        "size preference",
+    } <= set(errors)

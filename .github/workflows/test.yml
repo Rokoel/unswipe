@@ -28,7 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cp .env.example .env
+      - run: |
+          cp .env.example .env
+          echo "BACKUP_PASSPHRASE=ci-only-backup-password" >> .env
       - run: docker compose up --build -d
       - run: |
           for i in $(seq 1 60); do
@@ -38,5 +40,11 @@ jobs:
           docker compose logs
           exit 1
       - run: docker compose exec -T app python -m scripts.seed_demo
+      - run: |
+          for i in $(seq 1 30); do
+            if docker compose exec -T backup sh -c 'ls /backups/*.dump.enc >/dev/null 2>&1'; then break; fi
+            sleep 2
+          done
+          docker compose exec -T backup sh -c 'openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:BACKUP_PASSPHRASE -in "$(ls /backups/*.dump.enc | head -1)" | pg_restore -l' 
       - if: always()
         run: docker compose down -v

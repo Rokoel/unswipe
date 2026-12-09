@@ -9,6 +9,8 @@ from app.notifier import TelegramNotifier
 from app.service import tick
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 BASE = os.getenv("PUBLIC_URL", "http://localhost:8000").rstrip("/")
 

@@ -6,6 +6,8 @@ from psycopg.types.json import Jsonb
 
 from app.db import settings
 from matching.engine import districts, match, objective, valid
+from matching.constraints import check
+from random import Random
 
 MSK = ZoneInfo("Europe/Moscow")
 QUESTIONS = [
@@ -139,6 +141,8 @@ def run(c, slot):
     p = settings(c)
     lookup = {u["id"]: u for u in candidates(c, slot)}
     result = match(list(lookup.values()), p)
+    if check(result["tables"], list(lookup.values()), p):
+        raise ValueError("Invalid generated matching")
     for t in result["tables"]:
         v = c.execute(
             "SELECT id,district FROM venues WHERE active AND district=ANY(%s) AND budget=%s AND activity=%s AND max_size >= %s ORDER BY id LIMIT 1",
@@ -355,7 +359,7 @@ def tick(c):
                     c,
                     u,
                     f"remind:{sid}",
-                    f"Сегодня встреча! {map_url}\nВопрос: {QUESTIONS[s['table_id'] % len(QUESTIONS)]}",
+                    f"Сегодня встреча! {map_url}\nВопрос: {Random(s['table_id']).choice(QUESTIONS)}",
                     f"/seat/{sid}",
                 )
             if now() >= feedback_at(s["starts_at"], p) and s["status"] == "attended":
