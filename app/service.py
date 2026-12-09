@@ -2,7 +2,7 @@ from datetime import datetime,timezone,timedelta
 from zoneinfo import ZoneInfo
 from psycopg.types.json import Jsonb
 from app.db import settings
-from matching.engine import match
+from matching.engine import match,valid
 UTC=timezone.utc
 MSK=ZoneInfo('Europe/Moscow')
 def now(): return datetime.now(UTC)
@@ -34,7 +34,12 @@ def publish(c,slot):
     s=c.execute('SELECT * FROM slots WHERE id=%s FOR UPDATE',(slot,)).fetchone()
     if not s or s['status']!='matching': return
     p=settings(c)
-    if any(not t['venue'] for t in s['result']['tables']): raise ValueError('Назначьте место встречи')
+    lookup={u['id']:u for u in candidates(c,slot)}
+    for t in s['result']['tables']:
+        if not t['venue']: raise ValueError('Назначьте место встречи')
+        if any(i not in lookup for i in t['members']) or not valid([lookup[i] for i in t['members']],p): raise ValueError('Нарушены ограничения подбора')
+        v=c.execute('SELECT * FROM venues WHERE id=%s AND active',(t['venue'],)).fetchone()
+        if not v or v['max_size']<len(t['members']) or any(v['district'] not in lookup[i]['districts'] or v['budget']!=lookup[i]['budget'] or v['activity']!=lookup[i]['activity'] for i in t['members']): raise ValueError('Место не подходит')
     for t in s['result']['tables']:
         tid=c.execute('INSERT INTO tables(slot_id,venue_id,goal,activity) VALUES (%s,%s,%s,%s) RETURNING id',(slot,t['venue'],t['goal'],t['activity'])).fetchone()['id']
         for u in t['members']:
@@ -57,7 +62,12 @@ def tick(c):
             c.execute("UPDATE seats SET status='released' WHERE id=%s",(sid,))
             event(c,u,'seat_released')
             notify(c,u,f'release:{sid}','Срок оплаты истёк.')
-        if s['status'] in ('paid','attended','no_show'):
+        if s['table_status']!='cancelled' and s['status'] in ('paid','attended','no_show'):
             if hours<=p['reveal_hours']: notify(c,u,f'reveal:{sid}',f'Место встречи: {s["name"]}, {s["address"]}.',f'/seat/{sid}')
             if hours<=p['reminder_hours'] and hours>0: notify(c,u,f'remind:{sid}','Сегодня встреча! Вопрос для знакомства: какое хобби вы хотели бы попробовать?',f'/seat/{sid}')
             if hours<=-p['feedback_hours']: notify(c,u,f'feedback:{sid}','Как прошла встреча?',f'/seat/{sid}')
+
+    for t in c.execute("SELECT t.id,t.slot_id,count(*) FILTER (WHERE s.status IN ('paid','awaiting_payment')) remaining,count(*) total FROM tables t JOIN seats s ON s.table_id=t.id JOIN slots l ON l.id=t.slot_id WHERE t.status='published' AND l.starts_at>now() GROUP BY t.id,t.slot_id").fetchall():
+        if t['remaining'] < (2 if t['total']==2 else p['group_min']):
+            for operator in c.execute("SELECT id FROM users WHERE role IN ('admin','operator') AND status='active'"):
+                notify(c,operator['id'],f'underfilled:{t["id"]}','Стол требует внимания: недостаточно участников.',f'/admin/slot/{t["slot_id"]}')

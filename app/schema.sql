@@ -17,3 +17,5 @@ CREATE TABLE IF NOT EXISTS feedback(seat_id INT PRIMARY KEY REFERENCES seats,rat
 CREATE TABLE IF NOT EXISTS choices(from_id INT REFERENCES users,to_id INT REFERENCES users,table_id INT REFERENCES tables,contact TEXT,PRIMARY KEY(from_id,to_id,table_id));
 CREATE TABLE IF NOT EXISTS blocks(from_id INT REFERENCES users,to_id INT REFERENCES users,PRIMARY KEY(from_id,to_id));
 CREATE TABLE IF NOT EXISTS reports(id SERIAL PRIMARY KEY,from_id INT REFERENCES users,to_id INT REFERENCES users,reason TEXT,reviewed BOOLEAN DEFAULT false);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS priority_until TIMESTAMPTZ;

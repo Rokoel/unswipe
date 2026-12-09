@@ -6,7 +6,9 @@ from fastapi.responses import HTMLResponse,RedirectResponse,PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from argon2 import PasswordHasher
 from app.db import db,init,settings,Jsonb
-from app.service import now,event,notify,weekly,run,publish,MSK
+from app.catalog import seed_venues
+from app.service import now,event,notify,weekly,run,publish,MSK,candidates
+from matching.engine import valid,score
 ph=PasswordHasher()
 def e(x): return html.escape(str(x if x is not None else ''))
 def red(url): return RedirectResponse(url,303)
@@ -30,6 +32,7 @@ async def lifespan(app):
     init()
     with db() as c:
         weekly(c)
+        seed_venues(c)
         pw=os.getenv('ADMIN_PASSWORD')
         if pw: c.execute("INSERT INTO users(email,password,role,status) VALUES (%s,%s,'admin','active') ON CONFLICT DO NOTHING",(os.getenv('ADMIN_EMAIL','admin@unswipe.test').lower(),ph.hash(pw)))
     yield
@@ -106,6 +109,7 @@ def profile(r:Request):
 @app.post('/profile')
 async def profile_post(r:Request):
     u=require(r); f=await r.form()
+    if u['role']!='guest': raise HTTPException(403)
     try:
         birth=date.fromisoformat(f['birth']); today=now().date(); age=today.year-birth.year-((today.month,today.day)<(birth.month,birth.day)); size=int(f['size']); budget=int(f['budget'])
         districts=f.getlist('districts'); tags=f.getlist('interests')
@@ -124,8 +128,9 @@ def logout(r:Request):
     with db() as c: c.execute('DELETE FROM sessions WHERE token=%s',(r.cookies.get('session'),))
     response=red('/'); response.delete_cookie('session'); return response
 @app.post('/delete')
-def delete(r:Request):
+async def delete(r:Request):
     u=require(r)
+    if u['role']!='guest' or not (await r.form()).get('confirm'): raise HTTPException(403)
     with db() as c:
         c.execute("UPDATE users SET email=%s,password='',name=NULL,birth=NULL,gender=NULL,goal=NULL,districts='{}',interests='{}',chat_id=NULL,status='deleted' WHERE id=%s",(f'deleted-{u["id"]}@invalid',u['id']))
         c.execute("UPDATE requests SET status='cancelled' WHERE user_id=%s AND status='open'",(u['id'],)); c.execute('DELETE FROM sessions WHERE user_id=%s',(u['id'],)); event(c,u['id'],'account_deleted')
@@ -165,7 +170,7 @@ def meetings(r:Request):
     with db() as c:
         rows=c.execute('SELECT s.*,l.starts_at,t.activity FROM seats s JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id WHERE s.user_id=%s ORDER BY l.starts_at DESC',(u['id'],)).fetchall()
         reqs=c.execute('SELECT r.*,s.starts_at FROM requests r JOIN slots s ON s.id=r.slot_id WHERE r.user_id=%s',(u['id'],)).fetchall()
-    return page(r,'Мои встречи',''.join(f'<article><h2>{e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><a href="/seat/{s["id"]}">{e(s["status"])} · {s["price"]} ₽ →</a></article>' for s in rows)+''.join(f'<article>Заявка: {e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M} · {e(s["status"])}</article>' for s in reqs)+'<a href="/book">Новая заявка →</a>')
+    return page(r,'Мои встречи','<p><a href="/inbox">Проверить уведомления →</a></p>'+''.join(f'<article><h2>{e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><a href="/seat/{s["id"]}">{e(s["status"])} · {s["price"]} ₽ →</a></article>' for s in rows)+''.join(f'<article>Заявка: {e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M} · {e(s["status"])}</article>' for s in reqs)+'<a href="/book">Новая заявка →</a>')
 @app.get('/inbox')
 def inbox(r:Request):
     u=require(r)
@@ -250,13 +255,14 @@ def admin_slot(r:Request,slot:int):
     with db() as c:
         s=c.execute('SELECT * FROM slots WHERE id=%s',(slot,)).fetchone()
         if not s: raise HTTPException(404)
-        body=f'<p>{e(s["status"])}</p>'
+        body=f'<p>{e(s["status"])}</p>'+form(r,f'/admin/slot/{slot}/cancel','','Отменить встречу')
         if s['status'] in ('open','matching'): body+=form(r,f'/admin/slot/{slot}/run','','Запустить подбор')
         if s['status']=='matching':
             for i,t in enumerate(s['result']['tables']):
                 venues=c.execute('SELECT * FROM venues WHERE active AND activity=%s AND district=%s AND budget=%s AND max_size>=%s',(t['activity'],t['district'],t['budget'],len(t['members']))).fetchall()
                 members=c.execute('SELECT id,name,gender,goal,interests FROM users WHERE id=ANY(%s)',(t['members'],)).fetchall()
-                body+=f'<article><h2>Компания {i+1} · {t["score"]}</h2>'+''.join(f'<p>#{m["id"]} {e(m["name"])} · {e(m["interests"])}</p>' for m in members)+form(r,f'/admin/slot/{slot}/venue',f'<input type="hidden" name="index" value="{i}">'+select('venue','Место',[(v['id'],v['name']) for v in venues],t['venue']),'Назначить')+'</article>'
+                body+=f'<article><h2>Компания {i+1} · {t["score"]}</h2><p>{e(t.get("warning",""))}</p>'+''.join(f'<p>#{m["id"]} {e(m["name"])} · {e(m["interests"])}</p>' for m in members)+form(r,f'/admin/slot/{slot}/venue',f'<input type="hidden" name="index" value="{i}">'+select('venue','Место',[(v['id'],v['name']) for v in venues],t['venue']),'Назначить')+'</article>'
+            body+=form(r,f'/admin/slot/{slot}/move',field('user','ID участника','number')+select('target','Переместить в',[(i,f'Компания {i+1}') for i in range(len(s['result']['tables']))]+[(-1,'Резерв')]),'Переместить')
             body+=f'<article>Резерв: {e(s["result"]["standby"])}</article>'+form(r,f'/admin/slot/{slot}/publish','','Опубликовать')
         for t in c.execute('SELECT t.*,v.name FROM tables t JOIN venues v ON v.id=t.venue_id WHERE slot_id=%s',(slot,)):
             body+=f'<article><h2>{e(t["name"])} · {e(t["activity"])}</h2>'+form(r,f'/admin/table/{t["id"]}',field('booking','Бронь',value=t['booking'])+field('minutes','Минуты оператора','number',t['minutes']))
@@ -271,10 +277,36 @@ async def admin_run(r:Request,slot:int,action:str):
     with db() as c:
         s=c.execute('SELECT * FROM slots WHERE id=%s FOR UPDATE',(slot,)).fetchone()
         if not s: raise HTTPException(404)
-        if action=='run' and s['status'] in ('open','matching'): run(c,slot)
+        if action=='cancel' and s['status']!='cancelled':
+            c.execute("UPDATE slots SET status='cancelled' WHERE id=%s",(slot,))
+            c.execute("UPDATE requests SET status='cancelled' WHERE slot_id=%s AND status IN ('open','standby')",(slot,))
+            for seat in c.execute("UPDATE seats SET status='cancelled_by_us' WHERE table_id IN (SELECT id FROM tables WHERE slot_id=%s) AND status IN ('paid','awaiting_payment') RETURNING *",(slot,)).fetchall():
+                notify(c,seat['user_id'],f'cancel:{seat["id"]}','Встреча отменена организатором.')
+                c.execute("UPDATE users SET priority_until=now()+interval '14 days' WHERE id=%s",(seat['user_id'],))
+            c.execute("UPDATE tables SET status='cancelled' WHERE slot_id=%s",(slot,))
+        elif action=='run' and s['status'] in ('open','matching'): run(c,slot)
         elif action=='publish':
             try: publish(c,slot)
             except ValueError as ex: return page(r,'Не удалось опубликовать',e(ex))
+        elif action=='move' and s['status']=='matching':
+            result=s['result']; uid=int(f['user']); target=int(f['target'])
+            lookup={u['id']:u for u in candidates(c,slot)}
+            if uid not in lookup or target not in range(-1,len(result['tables'])): raise HTTPException(400)
+            for table in result['tables']:
+                if uid in table['members']: table['members'].remove(uid)
+            result['standby']=[x for x in result['standby'] if x['id']!=uid]
+            if target==-1: result['standby'].append({'id':uid,'reason':'Решение оператора'})
+            else: result['tables'][target]['members'].append(uid)
+            for table in result['tables']:
+                if not table['members']: continue
+                group=[lookup[i] for i in table['members']]
+                if not valid(group,settings(c)):
+                    table['warning']='Нарушены ограничения'
+                else: table.pop('warning',None)
+                table['score']=round(score(group,settings(c)),3)
+                table['venue']=None
+            result['tables']=[t for t in result['tables'] if t['members']]
+            c.execute('UPDATE slots SET result=%s WHERE id=%s',(Jsonb(result),slot))
         elif action=='venue' and s['status']=='matching':
             t=s['result']['tables'][int(f['index'])]
             v=c.execute('SELECT id FROM venues WHERE id=%s AND active AND activity=%s AND district=%s AND budget=%s AND max_size>=%s',(int(f['venue']),t['activity'],t['district'],t['budget'],len(t['members']))).fetchone()

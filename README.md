@@ -1,0 +1,73 @@
+# Unswipe — MVP demo
+
+A Russian-language mobile-first web application and Telegram notification bot. PostgreSQL runs on the same host in Docker. No hosted database, analytics provider, or payment processor is used. **Demo payments do not charge money.**
+
+## Quick start
+
+Requirements: Docker Engine and Docker Compose v2.
+
+```bash
+git clone https://github.com/Rokoel/unswipe.git
+cd unswipe
+cp .env.example .env
+```
+
+Edit `.env`: set a strong `ADMIN_PASSWORD` and `DB_PASSWORD`. Then launch the website, database and bot/worker together:
+
+```bash
+docker compose up --build -d
+```
+
+Website: http://localhost:8000. Login at /login with the configured ADMIN_EMAIL and ADMIN_PASSWORD for the operator dashboard. The DB port is not exposed and the website binds to loopback by default. Keep the database volume when restarting.
+
+### Telegram setup
+
+1. Open @BotFather on Telegram and use /newbot. Choose a name and a unique bot username.
+2. Copy the bot token to TELEGRAM_TOKEN in .env, and the username without @ to TELEGRAM_USERNAME.
+3. Set PUBLIC_URL to the HTTPS address of the website (localhost links only work on the server).
+4. Run docker compose up -d --force-recreate app worker.
+5. Sign in as a guest, complete your profile, click «Подключить Telegram» and open the bot link. Press Start. Linking tokens expire after ten minutes.
+
+The worker uses Telegram getUpdates polling, so the bot needs outbound HTTPS but no public webhook endpoint. Leave both Telegram variables empty to run in-app notifications only. Do not publish the token or commit .env.
+
+### Demo data
+
+```bash
+docker compose exec app python -m scripts.seed_demo
+```
+
+Creates ten fictional guest profiles, two proposed groups of three and two proposed duos for a future slot, with a matching review ready in admin. Log in using demo01@unswipe.test through demo10@unswipe.test and DemoPassword123. To generate sixty profiles separately, use --users 60. The script is for a development database only; never run it against a real pilot database. Seed venues are starting candidates, not confirmed partners or guaranteed current prices.
+
+Walkthrough: admin → slot marked matching → review venues → publish → log in as a demo guest → My meetings → test payment. For attendance and feedback, use a past meeting in a separate test environment. Normal booking closes 52 hours before the meeting.
+
+### Maintenance
+
+```bash
+docker compose logs -f app worker
+docker compose exec app python -m pytest -q
+docker compose exec app python -m scripts.simulate_slot --users 60 --seed 1
+docker compose restart
+docker compose down
+```
+
+Avoid `docker compose down -v` unless intentionally deleting all data.
+
+### Public deployment
+
+Use a publicly resolvable domain and TLS reverse proxy (example Caddy configuration below), set SECURE_COOKIE=1 and PUBLIC_URL=https://your-domain, and expose ports 80/443 at the host firewall.
+
+```caddyfile
+your-domain.example {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+Install Caddy on the host. Do not expose PostgreSQL. Backups must be stored locally in encrypted files and tested for restoration; for example, pipe a database dump into your own encryption tool. The legal pages are placeholders requiring legal review before any public pilot.
+
+## Architecture
+
+FastAPI server-rendered HTML, CSS and vanilla JavaScript; Python matching; local PostgreSQL 16 accessed by psycopg; worker ticks every ten seconds and polls Telegram. The schema is initialized idempotently at startup. No external JavaScript CDN or metrics services. All analytics recorded locally.
+
+## Current demo limitations
+
+This implementation is a compact demo, not a fully validated production implementation of all clauses in MVP_SPEC. Matching uses a deterministic greedy approach rather than the specified optimal graph and swap algorithm. The current schema uses SQL initialization rather than Alembic/SQLAlchemy; date-range segmentation and all pilot metrics are not yet complete. Admin overrides for hard constraints are intentionally not enabled. HTTPS setup and backups are manual. Full database/Telegram integration requires running Docker and providing a real token. TTRPG matching identifies the desired activity, but a game master and rules must still be arranged by the operator.
