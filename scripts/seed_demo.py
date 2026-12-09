@@ -18,6 +18,7 @@ def main():
             goal='friends' if size==3 else 'dating'
             u=c.execute("INSERT INTO users(email,password,status,name,birth,gender,goal,size,districts,budget,interests) VALUES (%s,%s,'active',%s,%s,%s,%s,%s,ARRAY['north'],2,ARRAY['Кино','Музыка','Книги']) ON CONFLICT(email) DO UPDATE SET password=excluded.password RETURNING id",(f'demo{i+1:02}@unswipe.test',hashed,f'Демо {i+1}',date(2002,1,1),'m' if i%2 else 'f',goal,size)).fetchone()['id']
             c.execute("INSERT INTO requests(user_id,slot_id,activity) VALUES (%s,%s,'Ужин') ON CONFLICT DO NOTHING",(u,slot))
+        c.execute("UPDATE slots SET demo=true WHERE id=%s",(slot,))
         result=run(c,slot)
         print(f'Slot {slot}: {len(result["tables"])} tables, {len(result["standby"])} standby')
     print(f'Demo password: {password}')

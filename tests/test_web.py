@@ -30,7 +30,7 @@ def test_demo_payment_flow():
     import secrets
     with TestClient(app) as client:
         with db() as c:
-            slot=c.execute("INSERT INTO slots(starts_at) VALUES (%s) RETURNING id",(now()+timedelta(days=20),)).fetchone()['id']
+            slot=c.execute("INSERT INTO slots(starts_at,demo) VALUES (%s,true) RETURNING id",(now()+timedelta(days=20),)).fetchone()['id']
             ids=[]
             hashed=PasswordHasher().hash('demo-password')
             for i in range(10):
