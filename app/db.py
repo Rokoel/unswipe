@@ -27,6 +27,8 @@ DEFAULTS = dict(
     priority_days=14,
     help_contact="",
     max_open_requests=2,
+    schedule_days=42,
+    visible_slots=12,
     auto_suspend_reports=3,
 )
 

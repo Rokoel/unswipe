@@ -97,7 +97,7 @@ def alert(c, key, text, link):
 
 def weekly(c):
     d = now().astimezone(MSK)
-    for i in range(15):
+    for i in range(settings(c)["schedule_days"]):
         day = d + timedelta(days=i)
         if day.weekday() in (3, 5):
             t = day.replace(

@@ -9,7 +9,12 @@ from urllib.parse import quote, urlencode
 
 from argon2 import PasswordHasher
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import (
+    HTMLResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -31,6 +36,7 @@ from app.service import (
     seat_notifications,
     weekly,
 )
+from app.avatars import normalize, MAX_UPLOAD
 from matching.engine import districts, score, valid, pair
 from itertools import combinations
 
@@ -156,6 +162,11 @@ async def session(r, call):
             ).fetchone()
     if r.method == "POST":
         # Origin validation and signed-in synchronizer cookie token.
+        if (
+            r.url.path == "/profile/avatar"
+            and int(r.headers.get("content-length", "0")) > MAX_UPLOAD + 65536
+        ):
+            return PlainTextResponse("Фото слишком большое", 413)
         await r.body()
         f = await r.form()
         if not r.cookies.get("csrf") or not secrets.compare_digest(
@@ -344,15 +355,78 @@ TAGS = [
 ]
 
 
+def avatar_html(u, has_image, url):
+    name = e(u.get("name") or "Участник")
+    if has_image:
+        return f'<img class="avatar" src="{e(url)}" alt="Фото: {name}" loading="lazy">'
+    return f'<span class="avatar avatar-fallback" aria-label="{name}">{e((u.get("name") or "?")[0].upper())}</span>'
+
+
+def artwork(activity):
+    icons = {
+        "Ужин": "dinner",
+        "Настольные игры": "games",
+        "TTRPG": "dice",
+        "Совместные хобби": "hobbies",
+    }
+    return f'<img class="meeting-art" src="/static/art/{icons.get(activity, "hobbies")}.svg" alt="" aria-hidden="true">'
+
+
+def meeting_date(starts):
+    d = starts.astimezone(MSK)
+    days = [
+        "Понедельник",
+        "Вторник",
+        "Среда",
+        "Четверг",
+        "Пятница",
+        "Суббота",
+        "Воскресенье",
+    ]
+    return f"{days[d.weekday()]} · {d:%d.%m · %H:%M}"
+
+
 @app.get("/profile")
 def profile(r: Request):
     u = require(r)
     with db() as c:
         options = district_options(c)
-    body = (
-        field("name", "Имя", value=u["name"])
+        has_image = bool(
+            c.execute(
+                "SELECT 1 FROM profile_images WHERE user_id=%s", (u["id"],)
+            ).fetchone()
+        )
+
+    def chips(name, choices, selected):
+        return (
+            '<div class="chips">'
+            + "".join(
+                f'<label class="choice-chip"><input type="checkbox" name="{name}" value="{e(k)}" {"checked" if k in selected else ""}><span>{e(v)}</span></label>'
+                for k, v in choices
+            )
+            + "</div>"
+        )
+
+    avatar = avatar_html(u, has_image, "/profile/avatar")
+    photo = (
+        '<section class="profile-panel photo-panel"><div class="photo-row">'
+        + avatar
+        + '<div><h2>Фото профиля</h2><p class="muted">Видно другим оплатившим участникам вашей встречи.</p></div></div><form method="post" action="/profile/avatar" enctype="multipart/form-data"><input type="hidden" name="csrf" value="'
+        + e(r.state.csrf)
+        + '"><label>Выбрать фото<input type="file" name="image" accept="image/jpeg,image/png,image/webp" required></label><button>Загрузить фото</button></form>'
+    )
+    if has_image:
+        photo += form(r, "/profile/avatar/remove", "", "Удалить фото")
+    photo += "</section>"
+    identity = (
+        '<section class="profile-panel"><div class="section-kicker">01 · О ВАС</div><h2>Основная информация</h2><div class="profile-fields">'
+        + field("name", "Имя", value=u["name"])
         + field("birth", "Дата рождения", "date", u["birth"])
         + select("gender", "Пол", [("m", "Мужчина"), ("f", "Женщина")], u["gender"])
+        + "</div></section>"
+    )
+    preferences = (
+        '<section class="profile-panel"><div class="section-kicker">02 · ВСТРЕЧИ</div><h2>Как вам комфортно знакомиться?</h2><div class="profile-fields">'
         + select(
             "goal",
             "Цель",
@@ -363,47 +437,47 @@ def profile(r: Request):
             ],
             u["goal"],
         )
-        + f'<label>Сколько человек на встрече? <output>{u["size"]}</output><input name="size" type="range" min="2" max="6" value="{u["size"]}" oninput="this.previousElementSibling.value=this.value"></label>'
-        + select(
-            "preferred_gender",
-            "Предпочтение для встречи вдвоём",
-            [("any", "Не важно"), ("m", "Мужчина"), ("f", "Женщина")],
-            u["preferred_gender"],
-        )
         + select(
             "budget",
             "Бюджет",
             [(1, "До 1500 ₽"), (2, "1500–2500 ₽"), (3, "От 2500 ₽")],
             u["budget"],
         )
+        + "</div>"
+        + f'<label class="size-control">Предпочитаемый размер встречи <output>{u["size"]}</output><input name="size" type="range" min="2" max="6" value="{u["size"]}" oninput="this.previousElementSibling.value=this.value"><span class="range-labels"><span>2 человека</span><span>6 человек</span></span></label>'
+        + select(
+            "preferred_gender",
+            "Предпочтение для встречи вдвоём",
+            [("any", "Не важно"), ("m", "Мужчина"), ("f", "Женщина")],
+            u["preferred_gender"],
+        )
+        + "<h3>Удобные районы</h3>"
+        + chips("districts", options, u["districts"])
+        + "</section>"
     )
-    for name, options, selected in [
-        ("districts", options, u["districts"]),
-        ("interests", [(t, t) for t in TAGS], u["interests"]),
-    ]:
-        body += (
-            "<fieldset><legend>"
-            + ("Районы" if name == "districts" else "Интересы (3–5)")
-            + "</legend>"
-            + "".join(
-                f'<label class="chip"><input type="checkbox" name="{name}" value="{e(k)}" {"checked" if k in selected else ""}>{e(v)}</label>'
-                for k, v in options
-            )
-            + "</fieldset>"
-        )
+    interests = (
+        '<section class="profile-panel"><div class="section-kicker">03 · ИНТЕРЕСЫ</div><div class="section-heading"><h2>Что вам нравится?</h2><output id="interest-count">'
+        + str(len(u["interests"]))
+        + ' / 10</output></div><p class="muted">Выберите от 3 до 10 интересов для более точного подбора.</p>'
+        + chips("interests", [(t, t) for t in TAGS], u["interests"])
+        + "</section>"
+    )
+    consent = ""
     if u["status"] == "onboarding":
-        body += "".join(
-            f'<label><input required type="checkbox" name="{d}"> Принимаю: <a href="/legal">{t}</a></label>'
-            for d, t in [
-                ("rules", "Правила"),
-                ("privacy", "Политика"),
-                ("consent", "Обработка данных"),
-            ]
+        consent = (
+            '<section class="profile-panel"><h2>Согласия</h2>'
+            + "".join(
+                f'<label><input required type="checkbox" name="{d}"> Принимаю: <a href="/legal">{t}</a></label>'
+                for d, t in [
+                    ("rules", "Правила"),
+                    ("privacy", "Политика"),
+                    ("consent", "Обработка данных"),
+                ]
+            )
+            + "</section>"
         )
-    return page(
-        r,
-        "Ваш профиль",
-        form(r, "/profile", body)
+    account = (
+        '<section class="profile-panel"><h2>Аккаунт</h2>'
         + (
             form(r, "/telegram/unlink", "", "Отключить Telegram")
             if u["chat_id"]
@@ -415,7 +489,23 @@ def profile(r: Request):
             "/delete",
             '<label><input required type="checkbox" name="confirm">Подтверждаю удаление</label>',
             "Удалить профиль",
-        ),
+        )
+        + "</section>"
+    )
+    return page(
+        r,
+        "Ваш профиль",
+        '<div class="profile-layout"><div>'
+        + photo
+        + account
+        + "</div><div>"
+        + form(
+            r,
+            "/profile",
+            identity + preferences + interests + consent,
+            "Сохранить профиль",
+        ).replace("<form ", '<form class="profile-form" ', 1)
+        + "</div></div>",
     )
 
 
@@ -445,7 +535,8 @@ async def profile_post(r: Request):
             and budget in (1, 2, 3)
             and districts
             and all(x in dict(options) for x in districts)
-            and 3 <= len(set(tags)) <= 5
+            and 3 <= len(set(tags)) <= 10
+            and len(tags) == len(set(tags))
             and all(x in TAGS for x in tags)
             and f["goal"] in ("friends", "dating", "networking")
             and f["gender"] in ("m", "f")
@@ -456,7 +547,7 @@ async def profile_post(r: Request):
         if u["status"] == "onboarding":
             assert all(f.get(d) for d in ("rules", "privacy", "consent"))
     except Exception:
-        return page(r, "Проверьте анкету", "Нужен возраст 18+, район и 3–5 интересов.")
+        return page(r, "Проверьте анкету", "Нужен возраст 18+, район и 3–10 интересов.")
     with db() as c:
         c.execute(
             "UPDATE users SET name=%s,birth=%s,gender=%s,goal=%s,size=%s,preferred_gender=%s,budget=%s,districts=%s,interests=%s,status='active' WHERE id=%s",
@@ -503,6 +594,7 @@ async def delete(r: Request):
             (f"deleted-{u['id']}@invalid", u["id"]),
         )
         uid = u["id"]
+        c.execute("DELETE FROM profile_images WHERE user_id=%s", (uid,))
         c.execute(
             "UPDATE requests SET status='cancelled' WHERE user_id=%s AND status IN ('open','standby')",
             (uid,),
@@ -561,8 +653,12 @@ def book(r: Request):
     with db() as c:
         p = settings(c)
         slots = c.execute(
-            "SELECT * FROM slots WHERE status='open' AND starts_at>now()+%s ORDER BY starts_at LIMIT 4",
-            (timedelta(hours=p["cutoff_hours"]),),
+            "SELECT * FROM slots WHERE status='open' AND starts_at>now()+%s AND starts_at<now()+%s ORDER BY starts_at LIMIT %s",
+            (
+                timedelta(hours=p["cutoff_hours"]),
+                timedelta(days=p["schedule_days"]),
+                p["visible_slots"],
+            ),
         ).fetchall()
         activities = [
             (a["name"], a["name"])
@@ -571,16 +667,16 @@ def book(r: Request):
     return page(
         r,
         "Ближайшие встречи",
-        '<p class="lead">Выберите удобное время и занятие. Заявка бесплатна.</p><div class="grid">'
+        '<p class="lead">Выберите удобное время и занятие. Заявка бесплатна.</p><div class="meeting-grid">'
         + "".join(
-            f"<article><h2>{s['starts_at'].astimezone(MSK):%d.%m · %H:%M}</h2>"
+            f'<article class="meeting-card">{artwork("Ужин")}<div class="meeting-content"><span class="section-kicker">ОТКРЫТА ЗАПИСЬ</span><h2>{meeting_date(s["starts_at"])}</h2>'
             + form(
                 r,
                 f"/book/{s['id']}",
                 select("activity", "Занятие", activities),
                 "Записаться",
             )
-            + "</article>"
+            + "</div></article>"
             for s in slots
         )
         + "</div>",
@@ -632,22 +728,23 @@ def meetings(r: Request):
     return page(
         r,
         "Мои встречи",
-        '<p><a href="/inbox">Проверить уведомления →</a></p>'
+        '<p><a href="/inbox">Проверить уведомления →</a></p><div class="meeting-grid">'
         + "".join(
-            f'<article><h2>{e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><a href="/seat/{s["id"]}">{e(status_label(s["status"]))} · {s["price"]} ₽ →</a></article>'
+            f'<article class="meeting-card">{artwork(s["activity"])}<div class="meeting-content"><span class="section-kicker">{meeting_date(s["starts_at"])}</span><h2>{e(s["activity"])}</h2><p class="muted">{e(status_label(s["status"]))} · {s["price"]} ₽</p><a class="cta" href="/seat/{s["id"]}">Открыть встречу →</a></div></article>'
             for s in rows
         )
+        + '</div><div class="meeting-grid">'
         + "".join(
-            f"<article>Заявка: {e(s['activity'])} · {s['starts_at'].astimezone(MSK):%d.%m %H:%M} · {e(status_label(s['status']))}"
+            f'<article class="meeting-card">{artwork(s["activity"])}<div class="meeting-content"><span class="section-kicker">ЗАЯВКА · {meeting_date(s["starts_at"])}</span><h2>{e(s["activity"])}</h2><p>{e(status_label(s["status"]))}</p>'
             + (
                 form(r, f"/request/{s['id']}/cancel", "", "Отменить заявку")
                 if s["status"] == "open" and s["slot_status"] == "open"
                 else ""
             )
-            + "</article>"
+            + "</div></article>"
             for s in reqs
         )
-        + '<a href="/book">Новая заявка →</a>',
+        + '</div><a href="/book">Новая заявка →</a>',
     )
 
 
@@ -698,6 +795,8 @@ def seat(r: Request, sid: int):
                 "<p>Демо-версия: деньги не списываются.</p>",
                 "Оплатить (тест)",
             )
+        if s["status"] in ("paid", "attended", "no_show"):
+            body += f'<p><a class="cta" href="/seat/{sid}/participants">Участники встречи →</a></p>'
         if s["status"] == "paid" and hours > 0:
             if hours <= p["reveal_hours"]:
                 body += (
@@ -1267,6 +1366,8 @@ async def config_post(r: Request):
             or not 0
             < new["pay_window_hours"]
             <= new["publish_hours"] - new["reveal_hours"]
+            or not 7 <= new["schedule_days"] <= 180
+            or not 1 <= new["visible_slots"] <= 100
             or not new["auto_suspend_reports"] >= 1
             or not new["max_open_requests"] >= 1
         ):
@@ -1424,6 +1525,7 @@ def metrics(r: Request):
             for k, v in values
         )
         + "</div>"
+        + '<div class="meeting-grid">'
         + "".join(
             f'<p><a href="/admin/export/{x}?{e(query)}">CSV: {x}</a></p>'
             for x in ("events", "seats", "feedback")
@@ -1672,3 +1774,114 @@ def request_cancel(r: Request, rid: int):
                 (rid, u["id"]),
             )
     return red("/meetings")
+
+
+@app.post("/profile/avatar")
+async def upload_avatar(r: Request):
+    u = require(r)
+    if u["role"] != "guest":
+        raise HTTPException(403)
+    f = await r.form()
+    upload = f.get("image")
+    if not hasattr(upload, "read"):
+        raise HTTPException(400, "Выберите фото")
+    try:
+        data = normalize(await upload.read(MAX_UPLOAD + 1))
+    except ValueError as exc:
+        return page(
+            r,
+            "Фото не загружено",
+            e(exc) + "<p><a href='/profile'>Вернуться в профиль</a></p>",
+        )
+    with db() as c:
+        c.execute(
+            "INSERT INTO profile_images(user_id,image) VALUES (%s,%s) ON CONFLICT(user_id) DO UPDATE SET image=excluded.image,updated_at=now()",
+            (u["id"], data),
+        )
+    return red("/profile")
+
+
+@app.post("/profile/avatar/remove")
+def remove_avatar(r: Request):
+    u = require(r)
+    with db() as c:
+        c.execute("DELETE FROM profile_images WHERE user_id=%s", (u["id"],))
+    return red("/profile")
+
+
+def private_photo(c, uid):
+    row = c.execute(
+        "SELECT image FROM profile_images WHERE user_id=%s", (uid,)
+    ).fetchone()
+    if not row:
+        raise HTTPException(404)
+    return Response(
+        bytes(row["image"]),
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/profile/avatar")
+def own_avatar(r: Request):
+    u = require(r)
+    with db() as c:
+        return private_photo(c, u["id"])
+
+
+def participant_rows(c, s, u):
+    if s["status"] not in ("paid", "attended", "no_show"):
+        raise HTTPException(403)
+    return c.execute(
+        """SELECT u.id,u.name,u.interests,EXISTS(SELECT 1 FROM profile_images p WHERE p.user_id=u.id) has_image
+    FROM seats s JOIN users u ON u.id=s.user_id WHERE s.table_id=%s AND s.user_id<>%s AND s.visible_at<=now()
+    AND s.status IN ('paid','attended','no_show') AND u.status='active'
+    AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.from_id=%s AND b.to_id=u.id) OR (b.to_id=%s AND b.from_id=u.id))
+    ORDER BY u.name,u.id""",
+        (s["table_id"], u["id"], u["id"], u["id"]),
+    ).fetchall()
+
+
+@app.get("/seat/{sid}/participants")
+def participants(r: Request, sid: int):
+    u = require(r)
+    with db() as c:
+        s = seat_row(c, sid, u["id"])
+        peers = participant_rows(c, s, u)
+    body = f'<p class="lead">{e(s["activity"])} · {meeting_date(s["starts_at"])}</p><p class="muted">Здесь только участники, подтвердившие своё место оплатой.</p><div class="participant-grid">'
+    for p in peers:
+        body += (
+            '<article class="participant-card">'
+            + avatar_html(
+                p, p["has_image"], f"/seat/{sid}/participants/{p['id']}/avatar"
+            )
+            + f'<h2>{e(p["name"])}</h2><div class="chips">'
+            + "".join(
+                f'<span class="interest-tag">{e(t)}</span>' for t in p["interests"]
+            )
+            + "</div></article>"
+        )
+    return page(
+        r,
+        "Участники встречи",
+        body
+        + (
+            "</div>"
+            if peers
+            else "<p>Другие участники пока не подтвердили места.</p></div>"
+        )
+        + f'<p><a href="/seat/{sid}">← Назад к встрече</a></p>',
+    )
+
+
+@app.get("/seat/{sid}/participants/{uid}/avatar")
+def participant_avatar(r: Request, sid: int, uid: int):
+    u = require(r)
+    with db() as c:
+        s = seat_row(c, sid, u["id"])
+        if uid not in {p["id"] for p in participant_rows(c, s, u)}:
+            raise HTTPException(404)
+        return private_photo(c, uid)
