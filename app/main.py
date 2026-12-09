@@ -498,7 +498,7 @@ async def delete(r: Request):
         raise HTTPException(403)
     with db() as c:
         c.execute(
-            "UPDATE users SET email=%s,password='',name=NULL,birth=NULL,gender=NULL,goal=NULL,districts='{}',interests='{}',chat_id=NULL,status='deleted' WHERE id=%s",
+            "UPDATE users SET email=%s,password='',name=NULL,birth=NULL,gender=NULL,goal=NULL,districts='{}',interests='{}',chat_id=NULL,status='deleted',deleted_at=now() WHERE id=%s",
             (f"deleted-{u['id']}@invalid", u["id"]),
         )
         uid = u["id"]
@@ -759,6 +759,7 @@ async def seat_action(r: Request, sid: int, action: str):
         elif (
             action == "confirm"
             and s["status"] == "paid"
+            and not s["confirmed"]
             and 0 < hours <= settings(c)["reveal_hours"]
         ):
             c.execute("UPDATE seats SET confirmed=true WHERE id=%s", (sid,))
@@ -1135,6 +1136,12 @@ def venues(r: Request):
             + select("budget", "Бюджет", [(i, i) for i in (1, 2, 3)], v.get("budget"))
             + select("activity", "Занятие", acts, v.get("activity"))
             + field("max_size", "Вместимость", "number", v.get("max_size", 6))
+            + field("contact", "Контакт заведения", value=v.get("contact", "")).replace(
+                " required", ""
+            )
+            + field(
+                "fee", "Комиссия за гостя, ₽", "number", v.get("fee_per_guest_rub", 0)
+            )
             + select(
                 "active",
                 "Статус",
@@ -1181,16 +1188,18 @@ async def venue(r: Request, vid: int):
         f["activity"],
         int(f["max_size"]),
         bool(int(f["active"])),
+        str(f.get("contact", ""))[:300],
+        max(0, int(f.get("fee", 0))),
     )
     with db() as c:
         if vid:
             c.execute(
-                "UPDATE venues SET name=%s,address=%s,district=%s,budget=%s,activity=%s,max_size=%s,active=%s WHERE id=%s",
+                "UPDATE venues SET name=%s,address=%s,district=%s,budget=%s,activity=%s,max_size=%s,active=%s,contact=%s,fee_per_guest_rub=%s WHERE id=%s",
                 vals + (vid,),
             )
         else:
             c.execute(
-                "INSERT INTO venues(name,address,district,budget,activity,max_size,active) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                "INSERT INTO venues(name,address,district,budget,activity,max_size,active,contact,fee_per_guest_rub) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 vals,
             )
     return red("/admin/venues")
@@ -1232,6 +1241,15 @@ async def config_post(r: Request):
             or not 0 <= new["interest_weight"] <= 1
             or any(v < 0 for v in new.values() if isinstance(v, (int, float)))
             or not 0 <= new["feedback_next_day_hour"] <= 23
+            or not new["cutoff_hours"]
+            >= new["publish_hours"]
+            > new["reveal_hours"]
+            > new["reminder_hours"]
+            or not 0
+            < new["pay_window_hours"]
+            <= new["publish_hours"] - new["reveal_hours"]
+            or not new["auto_suspend_reports"] >= 1
+            or not new["max_open_requests"] >= 1
         ):
             raise HTTPException(400)
         for k, v in new.items():
@@ -1247,7 +1265,7 @@ def users(r: Request):
     require(r, True)
     with db() as c:
         rows = c.execute(
-            "SELECT id,name,email,status FROM users WHERE role='guest' AND status<>'deleted' AND (email ILIKE %s OR name ILIKE %s) ORDER BY id",
+            "SELECT id,name,email,status,birth,goal,gender,districts,budget,interests FROM users WHERE role='guest' AND status<>'deleted' AND (email ILIKE %s OR name ILIKE %s) ORDER BY id",
             ("%" + r.query_params.get("q", "") + "%",) * 2,
         ).fetchall()
     return page(
@@ -1255,7 +1273,7 @@ def users(r: Request):
         "Пользователи",
         '<form method="get"><input name="q" placeholder="Поиск"><button>Найти</button></form>'
         + "".join(
-            f"<article>{e(x['name'])} · {e(x['email'])} · {e(status_label(x['status']))}"
+            f"<article>{e(x['name'])} · {e(x['email'])} · {e(status_label(x['status']))}<p>{e(x['birth'])} · {e(x['goal'])} · {e(x['gender'])} · {e(x['districts'])} · {e(x['budget'])} · {e(x['interests'])}</p>"
             + form(
                 r,
                 f"/admin/user/{x['id']}",
@@ -1290,13 +1308,28 @@ async def user_edit(r: Request, uid: int):
 def reports(r: Request):
     require(r, True)
     with db() as c:
-        rows = c.execute("SELECT * FROM reports WHERE NOT reviewed").fetchall()
+        rows = c.execute(
+            "SELECT r.*,a.name reporter,b.name subject,b.status subject_status FROM reports r JOIN users a ON a.id=r.from_id JOIN users b ON b.id=r.to_id WHERE NOT reviewed ORDER BY r.id"
+        ).fetchall()
     return page(
         r,
         "Жалобы",
         "".join(
-            f"<article>#{x['from_id']} → #{x['to_id']}: {e(x['reason'])}"
-            + form(r, f"/admin/report/{x['id']}", "", "Рассмотрено")
+            f"<article>#{x['from_id']} {e(x['reporter'])} → #{x['to_id']} {e(x['subject'])}: {e(x['reason'])} · {e(status_label(x['subject_status']))}"
+            + form(
+                r,
+                f"/admin/report/{x['id']}",
+                select(
+                    "resolution",
+                    "Решение",
+                    [
+                        ("dismiss", "Отклонить"),
+                        ("suspend", "Приостановить аккаунт"),
+                        ("reviewed", "Рассмотрено без изменения статуса"),
+                    ],
+                ),
+                "Сохранить",
+            )
             + "</article>"
             for x in rows
         ),
@@ -1304,10 +1337,22 @@ def reports(r: Request):
 
 
 @app.post("/admin/report/{rid}")
-def report_review(r: Request, rid: int):
-    require(r, True)
+async def report_review(r: Request, rid: int):
+    operator = require(r, True)
+    f = await r.form()
+    resolution = f.get("resolution", "reviewed")
+    if resolution not in ("dismiss", "suspend", "reviewed"):
+        raise HTTPException(400)
     with db() as c:
-        c.execute("UPDATE reports SET reviewed=true WHERE id=%s", (rid,))
+        row = c.execute(
+            "UPDATE reports SET reviewed=true,reviewed_by=%s,reviewed_at=now(),resolution=%s WHERE id=%s AND NOT reviewed RETURNING to_id",
+            (operator["id"], resolution, rid),
+        ).fetchone()
+        if row and resolution == "suspend":
+            c.execute(
+                "UPDATE users SET status='suspended' WHERE id=%s AND status<>'deleted' AND role='guest'",
+                (row["to_id"],),
+            )
     return red("/admin/reports")
 
 
@@ -1412,13 +1457,15 @@ def venue_stats(r: Request):
             "SELECT v.id,v.name,to_char(l.starts_at AT TIME ZONE 'Europe/Moscow','YYYY-MM') AS visit_month,count(*) FILTER (WHERE s.status='attended') guests FROM venues v JOIN tables t ON t.venue_id=v.id JOIN slots l ON l.id=t.slot_id JOIN seats s ON s.table_id=t.id GROUP BY v.id,visit_month ORDER BY visit_month DESC,v.name"
         ).fetchall()
     if r.query_params.get("csv"):
-        return csv_response("venue_stats", ["id", "name", "visit_month", "guests"], rows)
+        return csv_response(
+            "venue_stats", ["id", "name", "visit_month", "guests"], rows
+        )
     return page(
         r,
         "Посещения заведений",
         '<a href="?csv=1">CSV</a>'
         + "".join(
-            f"<article>{e(x['name'])} · {e(x['month'])} · гостей: {x['guests']}</article>"
+            f"<article>{e(x['name'])} · {e(x['visit_month'])} · гостей: {x['guests']}</article>"
             for x in rows
         ),
     )

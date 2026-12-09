@@ -15,7 +15,9 @@ services:
     build: .
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://unswipe:${DB_PASSWORD:-local-demo-password}@db/unswipe
+      DB_HOST: db
+      DB_PASSWORD: ${DB_PASSWORD:-local-demo-password}
+      DATABASE_URL: postgresql://unswipe:unused@db/unswipe
     depends_on:
       db: {condition: service_healthy}
     ports: ["127.0.0.1:8000:8000"]
@@ -23,7 +25,9 @@ services:
     build: .
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://unswipe:${DB_PASSWORD:-local-demo-password}@db/unswipe
+      DB_HOST: db
+      DB_PASSWORD: ${DB_PASSWORD:-local-demo-password}
+      DATABASE_URL: postgresql://unswipe:unused@db/unswipe
     depends_on:
       db: {condition: service_healthy}
     command: ["python","-m","app.worker"]

@@ -6,6 +6,7 @@ from alembic import command
 from alembic.config import Config
 from psycopg.rows import dict_row
 from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
 
 DEFAULTS = dict(
     seat_price=490,
@@ -32,6 +33,17 @@ DEFAULTS = dict(
 
 @lru_cache(maxsize=1)
 def engine():
+    if os.getenv("DB_HOST"):
+        return create_engine(
+            URL.create(
+                "postgresql+psycopg",
+                username="unswipe",
+                password=os.environ["DB_PASSWORD"],
+                host=os.environ["DB_HOST"],
+                database="unswipe",
+            ),
+            pool_pre_ping=True,
+        )
     url = os.environ["DATABASE_URL"].replace(
         "postgresql://", "postgresql+psycopg://", 1
     )
