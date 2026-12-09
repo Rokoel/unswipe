@@ -215,18 +215,23 @@ def match_notice(c, s):
             if sum(x in v["interests"] for v in group) > 1
         }
     )
+    goal = {
+        "friends": "новые друзья",
+        "dating": "свидания",
+        "networking": "нетворкинг",
+    }.get(s["goal"], s["goal"])
     notify(
         c,
         s["user_id"],
         f"match:{s['id']}",
-        f"Мы нашли вам компанию! {s['starts_at'].astimezone(MSK):%d.%m %H:%M}, район {s['district_label']}. Участников: {len(group)}. Общие интересы: {', '.join(tags) or 'уточним на встрече'}. Стоимость: {s['price']} ₽. Оплатите до {s['deadline'].astimezone(MSK):%d.%m %H:%M}.",
+        f"Мы нашли вам компанию! {s['starts_at'].astimezone(MSK):%d.%m %H:%M}, район {s['district_label']}. Участников: {len(group)}. Цель: {goal}. Общие интересы: {', '.join(tags) or 'уточним на встрече'}. Стоимость: {s['price']} ₽. Оплатите до {s['deadline'].astimezone(MSK):%d.%m %H:%M}.",
         f"/seat/{s['id']}",
     )
 
 
 def seat_notifications(c, table=None):
     return c.execute(
-        """SELECT s.*,t.activity,t.status AS table_status,t.booking,l.starts_at,v.name,v.address,coalesce(d.label,v.district) district_label FROM seats s JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id JOIN venues v ON v.id=t.venue_id LEFT JOIN districts d ON d.code=v.district WHERE (%s::int IS NULL OR t.id=%s)""",
+        """SELECT s.*,t.activity,t.goal,t.status AS table_status,t.booking,l.starts_at,v.name,v.address,coalesce(d.label,v.district) district_label FROM seats s JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id JOIN venues v ON v.id=t.venue_id LEFT JOIN districts d ON d.code=v.district WHERE (%s::int IS NULL OR t.id=%s)""",
         (table, table),
     ).fetchall()
 
@@ -382,3 +387,7 @@ def tick(c):
             )
         if t["starts_at"] < now() and not t["paid"] and not t["waiting"]:
             c.execute("UPDATE tables SET status='done' WHERE id=%s", (t["id"],))
+
+    c.execute(
+        "UPDATE slots l SET status='done' WHERE status='published' AND starts_at<now() AND NOT EXISTS(SELECT 1 FROM tables t WHERE t.slot_id=l.id AND t.status NOT IN ('done','cancelled'))"
+    )

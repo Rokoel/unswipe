@@ -75,3 +75,16 @@ This implementation is a compact demo, not a fully validated production implemen
 Set BACKUP_PASSPHRASE in .env, then recreate the backup service. The backup container writes one encrypted PostgreSQL custom-format dump per UTC day to its local Docker volume. It never uploads anything. To restore, use an isolated test database and decrypt the dump to pg_restore; the restore must be performed by an administrator. Keep both the volume and the secret safe. Do not restore into a live database without a verified backup.
 
 Matching simulator: add --range to print fill rates for 10–100 candidates.
+
+## Demo acceptance checks
+
+CI runs Ruff, matching coverage (at least 90%), PostgreSQL integration tests, and a Docker Compose smoke test. The synthetic lifecycle test creates 24 requests, publishes matching tables, pays for 20 seats through the HTTP endpoint, releases the remaining four and checks metrics. It also exercises reminder scheduling, mutually consented contact exchange, reporting, blocking and account deletion. The compose test enables a throwaway backup passphrase and verifies the encrypted dump's archive listing. Telegram uses an in-memory fake in CI; live delivery still requires your own bot token.
+
+### Updating an existing install
+
+```bash
+git pull
+docker compose up --build -d
+```
+
+Alembic upgrades the existing local database without deleting its volumes. Make a backup first. Set the new BACKUP_PASSPHRASE variable if you wish to enable encrypted backups. Do not copy the password from the CI test. Normal slots publish guest-visible seats at the configured notification time; seed_demo explicitly marks its synthetic slot as a demo, so the operator can demonstrate payment immediately.

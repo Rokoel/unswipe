@@ -293,3 +293,111 @@ def test_24_user_lifecycle():
                 stats["Заполняемость"] == "83.3%"
                 and stats["Конверсия оплаты"] == "83.3%"
             )
+        # Shift the synthetic slot through its lifecycle without waiting for wall-clock time.
+        with db() as c:
+            c.execute(
+                "UPDATE slots SET starts_at=now()+interval '2 hours' WHERE id=%s",
+                (slot,),
+            )
+            tick(c)
+            assert (
+                c.execute(
+                    "SELECT count(*) n FROM notifications n JOIN seats s ON n.key='reveal:'||s.id::text JOIN tables t ON t.id=s.table_id WHERE t.slot_id=%s",
+                    (slot,),
+                ).fetchone()["n"]
+                == 20
+            )
+            assert (
+                c.execute(
+                    "SELECT count(*) n FROM notifications n JOIN seats s ON n.key='remind:'||s.id::text JOIN tables t ON t.id=s.table_id WHERE t.slot_id=%s",
+                    (slot,),
+                ).fetchone()["n"]
+                == 20
+            )
+            c.execute(
+                "UPDATE slots SET starts_at=now()-interval '2 days' WHERE id=%s",
+                (slot,),
+            )
+            group = c.execute(
+                "SELECT s.id,s.user_id,s.table_id FROM seats s JOIN tables t ON t.id=s.table_id WHERE t.slot_id=%s AND s.table_id=(SELECT min(id) FROM tables WHERE slot_id=%s) ORDER BY s.id",
+                (slot, slot),
+            ).fetchall()
+            assert len(group) >= 4
+            c.execute(
+                "UPDATE seats SET status='attended' WHERE table_id=%s AND status='paid'",
+                (group[0]["table_id"],),
+            )
+            tick(c)
+
+        def as_user(seat, path, data):
+            client.cookies.set("session", token_by_user[seat["user_id"]])
+            client.get("/seat/" + str(seat["id"]))
+            return client.post(
+                path,
+                data={"csrf": client.cookies["csrf"], **data},
+                follow_redirects=False,
+            )
+
+        a, b = group[:2]
+        for x, y in [(a, b), (b, a)]:
+            assert (
+                as_user(
+                    x,
+                    f"/seat/{x['id']}/feedback",
+                    {"rating": "5", "comment": "test", "again": str(y["user_id"])},
+                ).status_code
+                == 303
+            )
+        assert (
+            as_user(
+                a,
+                f"/seat/{a['id']}/contact/{b['user_id']}",
+                {"contact": "@first_private"},
+            ).status_code
+            == 303
+        )
+        assert "@first_private" not in client.get(f"/seat/{a['id']}").text
+        assert (
+            as_user(
+                b,
+                f"/seat/{b['id']}/contact/{a['user_id']}",
+                {"contact": "@second_private"},
+            ).status_code
+            == 303
+        )
+        assert "@first_private" in client.get(f"/seat/{b['id']}").text
+        for reporter in group[1:4]:
+            assert (
+                as_user(
+                    reporter,
+                    f"/seat/{reporter['id']}/report/{a['user_id']}",
+                    {"reason": "test report", "block": "on"},
+                ).status_code
+                == 303
+            )
+        with db() as c:
+            assert (
+                c.execute(
+                    "SELECT status FROM users WHERE id=%s", (a["user_id"],)
+                ).fetchone()["status"]
+                == "suspended"
+            )
+            assert (
+                c.execute(
+                    "SELECT count(*) n FROM blocks WHERE to_id=%s", (a["user_id"],)
+                ).fetchone()["n"]
+                == 3
+            )
+        assert as_user(b, "/delete", {"confirm": "on"}).status_code == 303
+        with db() as c:
+            assert (
+                c.execute(
+                    "SELECT status FROM users WHERE id=%s", (b["user_id"],)
+                ).fetchone()["status"]
+                == "deleted"
+            )
+            assert not c.execute(
+                "SELECT 1 FROM choices WHERE from_id=%s OR to_id=%s",
+                (b["user_id"], b["user_id"]),
+            ).fetchone()
+            assert c.execute("SELECT 1 FROM seats WHERE id=%s", (b["id"],)).fetchone()
