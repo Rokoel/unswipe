@@ -88,3 +88,26 @@ docker compose up --build -d
 ```
 
 Alembic upgrades the existing local database without deleting its volumes. Make a backup first. Set the new BACKUP_PASSPHRASE variable if you wish to enable encrypted backups. Do not copy the password from the CI test. Normal slots publish guest-visible seats at the configured notification time; seed_demo explicitly marks its synthetic slot as a demo, so the operator can demonstrate payment immediately.
+
+### Testing notifications and appearance
+
+After linking a Telegram account, send `/test` to the bot. It queues a test
+notification through the same delivery pipeline as meeting reminders, and also
+appears in the website inbox. From the server, alternatively run:
+
+```bash
+docker compose exec app python -m scripts.send_test_notification user@example.com
+```
+
+The worker must be running with a valid Telegram token. A queued notification
+does not by itself prove delivery; check the linked Telegram chat.
+
+The default recurring schedule remains Thursday 19:30 and Saturday 19:00
+(Moscow time). The planning horizon defaults to 42 days and the list is capped
+at 12 dates; both are configurable under admin settings. Registration cutoff
+is separately configurable (default 52 hours).
+
+Profiles support 3–10 interests and optional JPG, PNG or WebP photos (up to 5 MB).
+Photos are resized to 384×384 and stored in local PostgreSQL. Confirmed
+participants can view the names, photos and interests of other confirmed
+participants at their own table; blocked or inactive users are excluded.

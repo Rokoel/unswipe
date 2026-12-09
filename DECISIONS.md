@@ -9,3 +9,6 @@
 - The website is server-rendered with Jinja2 and vanilla JavaScript; SQLAlchemy 2 manages connections, Alembic manages schema migrations and queries use explicit parameterized SQL.
 - Venue budgets are illustrative and operators must verify price and booking availability. TTRPG activity matching does not automatically provide a game master.
 - Legal content is a demo placeholder and requires review before public launch.
+- Date generation defaults to 42 days and the booking list to 12 dates, both configurable independently of registration cutoff.
+- The guest profile supports up to 10 interests and optional normalized local avatars. Confirmed table members can see one another's name, avatar and interests; no public avatar endpoint is provided.
+- The Telegram /test command and operator CLI exercise the normal queued delivery path.

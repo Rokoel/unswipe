@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.db import db
-from app.main import app
+from app.main import TAGS, app
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("DATABASE_URL"), reason="PostgreSQL required"
@@ -41,12 +41,13 @@ def test_signup_and_login():
             preferred_gender="any",
             budget="2",
             districts=["north"],
-            interests=["Кино", "Музыка", "Книги"],
+            interests=TAGS[:10],
             rules="on",
             privacy="on",
             consent="on",
         )
         assert post("/profile", data).status_code == 303
+        assert post("/profile", {**data, "interests": TAGS[:11]}).status_code == 200
         assert client.get("/book").status_code == 200
         with db() as c:
             assert (
@@ -221,7 +222,10 @@ def test_metrics_and_admin_catalog():
         assert client.get("/admin/metrics?price=290&source=direct").status_code == 200
 
 
-def test_24_user_lifecycle():
+def test_24_user_lifecycle(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from app import worker
     from datetime import date, timedelta
 
     from argon2 import PasswordHasher
@@ -275,6 +279,15 @@ def test_24_user_lifecycle():
         fake = FakeNotifier()
         deliver(fake)
         assert any(x[0] == 123456 and "http" in x[1] for x in fake.messages)
+        monkeypatch.setattr(worker, "TOKEN", "fake")
+        fake.call = lambda *args, **kwargs: [
+            {
+                "update_id": 987654,
+                "message": {"chat": {"id": 123456, "type": "private"}, "text": "/test"},
+            }
+        ]
+        assert worker.telegram(0, fake) == 987655
+        assert any("Тестовое уведомление" in x[1] for x in fake.messages)
         client = TestClient(app)
         token_by_user = dict(zip(ids, tokens))
         for seat in seats[:20]:
@@ -286,6 +299,38 @@ def test_24_user_lifecycle():
                 follow_redirects=False,
             )
             assert response.status_code == 303
+        with db() as c:
+            peers = c.execute(
+                "SELECT id,user_id FROM seats WHERE table_id=(SELECT table_id FROM seats WHERE id=%s) AND status='paid' ORDER BY id",
+                (seats[0]["id"],),
+            ).fetchall()
+        owner, peer = peers[:2]
+        client.cookies.set("session", token_by_user[owner["user_id"]])
+        client.get("/profile")
+        photo = BytesIO()
+        Image.new("RGB", (40, 60), "red").save(photo, "PNG")
+        assert (
+            client.post(
+                "/profile/avatar",
+                data={"csrf": client.cookies["csrf"]},
+                files={"image": ("avatar.png", photo.getvalue(), "image/png")},
+                follow_redirects=False,
+            ).status_code
+            == 303
+        )
+        assert client.get("/profile/avatar").headers["content-type"] == "image/jpeg"
+        client.cookies.set("session", token_by_user[peer["user_id"]])
+        photo_url = f"/seat/{peer['id']}/participants/{owner['user_id']}/avatar"
+        listing = client.get(f"/seat/{peer['id']}/participants")
+        assert (
+            listing.status_code == 200
+            and photo_url in listing.text
+            and "Кино" in listing.text
+        )
+        assert client.get(photo_url).status_code == 200
+        client.cookies.set("session", token_by_user[seats[-1]["user_id"]])
+        assert client.get(f"/seat/{seats[-1]['id']}/participants").status_code == 403
+        assert client.get(photo_url).status_code == 404
         with db() as c:
             c.execute(
                 "UPDATE seats SET deadline=now()-interval '1 minute' WHERE table_id IN (SELECT id FROM tables WHERE slot_id=%s)",

@@ -6,7 +6,7 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 
 from app.db import db, init
 from app.notifier import TelegramNotifier
-from app.service import tick
+from app.service import tick, notify
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -43,7 +43,28 @@ def telegram(offset, notifier):
         msg = update.get("message", {})
         text = msg.get("text", "")
         chat = msg.get("chat", {})
-        if chat.get("type") != "private" or not text.startswith("/start link_"):
+        if chat.get("type") != "private":
+            continue
+        if text.strip().split("@", 1)[0] == "/test":
+            with db() as c:
+                user = c.execute(
+                    "SELECT id FROM users WHERE chat_id=%s AND status='active'",
+                    (chat["id"],),
+                ).fetchone()
+                if user:
+                    notify(
+                        c,
+                        user["id"],
+                        f"telegram-test:{update['update_id']}",
+                        "✅ Тестовое уведомление Unswipe. Система работает!",
+                        "/inbox",
+                    )
+            if not user:
+                notifier.send(
+                    chat["id"], "Сначала подключите Telegram в профиле Unswipe."
+                )
+            continue
+        if not text.startswith("/start link_"):
             continue
         with db() as c:
             code = c.execute(
