@@ -60,12 +60,18 @@ Use a publicly resolvable domain, set DOMAIN=your-domain.example, SECURE_COOKIE=
 docker compose --profile https up --build -d
 ```
 
-Caddy handles TLS and proxies to the internal app service. Do not expose PostgreSQL. Backups must be stored locally in encrypted files and tested for restoration; for example, pipe a database dump into your own encryption tool. The legal pages are placeholders requiring legal review before any public pilot.
+Caddy handles TLS and proxies to the internal app service. Do not expose PostgreSQL. Set BACKUP_PASSPHRASE to a strong independent secret to enable daily encrypted PostgreSQL dumps in the local backups volume. Keep the passphrase separately. No plaintext dump is written. Test restoration on an isolated database. The legal pages are placeholders requiring legal review before any public pilot.
 
 ## Architecture
 
-FastAPI server-rendered HTML, CSS and vanilla JavaScript; Python matching; local PostgreSQL 16 accessed by psycopg; worker ticks every ten seconds and polls Telegram. The schema is initialized idempotently at startup. No external JavaScript CDN or metrics services. All analytics recorded locally.
+FastAPI and Jinja2 server-rendered HTML, CSS and vanilla JavaScript; NetworkX duo matching and bounded group optimization; local PostgreSQL 16 accessed by psycopg; APScheduler worker ticks every ten seconds and polls Telegram. The schema is initialized idempotently at startup. No external JavaScript CDN or metrics services. All analytics recorded locally.
 
 ## Current demo limitations
 
-This implementation is a compact demo, not a fully validated production implementation of all clauses in MVP_SPEC. Matching uses a deterministic greedy approach rather than the specified optimal graph and swap algorithm. The current schema uses SQL initialization rather than Alembic/SQLAlchemy; source/price segmentation and precise cohort definitions are not yet complete. Admin overrides for hard constraints are intentionally not enabled. HTTPS setup and backups are manual. Full database/Telegram integration requires running Docker and providing a real token. TTRPG matching identifies the desired activity, but a game master and rules must still be arranged by the operator.
+This implementation is a compact demo, not a fully validated production implementation of all clauses in MVP_SPEC. Matching uses maximum-weight matching for explicit duo preferences and bounded local search for groups. The current schema uses SQL initialization rather than Alembic/SQLAlchemy. Operator overrides require a reason and cannot bypass safety exclusions. HTTPS and encrypted daily backups require environment configuration. Full database/Telegram integration requires running Docker and providing a real token. TTRPG matching identifies the desired activity, but a game master and rules must still be arranged by the operator.
+
+### Backups and restoration
+
+Set BACKUP_PASSPHRASE in .env, then recreate the backup service. The backup container writes one encrypted PostgreSQL custom-format dump per UTC day to its local Docker volume. It never uploads anything. To restore, use an isolated test database and decrypt the dump to pg_restore; the restore must be performed by an administrator. Keep both the volume and the secret safe. Do not restore into a live database without a verified backup.
+
+Matching simulator: add --range to print fill rates for 10–100 candidates.

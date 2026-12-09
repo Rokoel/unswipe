@@ -17,3 +17,31 @@ def test_constraints():
     assert score([a,b],P)==1
     for key,value in [('age',50),('districts',['west']),('budget',3),('goal','dating'),('activity','games'),('preferred_gender','m')]:
         assert not valid([a,dict(b,**{key:value})],P)
+
+def test_random_constraints():
+    import random
+    for seed in range(25):
+        rng=random.Random(seed)
+        users=[dict(user(i,rng.randrange(2,7)),age=rng.randrange(18,45),districts=rng.sample(['north','west','south'],rng.randrange(1,4)),excluded=rng.sample(range(35),3)) for i in range(35)]
+        result=match(users,P)
+        ids=[i for t in result['tables'] for i in t['members']]
+        assert len(ids)==len(set(ids))
+        assert set(ids)|{x['id'] for x in result['standby']}==set(range(35))
+        assert all(valid([users[i] for i in t['members']],P) for t in result['tables'])
+        assert result==match(users,P)
+
+def test_duo_maximum_cardinality():
+    users=[user(i,2) for i in range(4)]
+    users[0]['excluded']=[3]
+    users[1]['excluded']=[2]
+    users[2]['excluded']=[3]
+    result=match(users,P)
+    assert sorted(t['members'] for t in result['tables'])==[[0,2],[1,3]]
+
+def test_200_candidates():
+    import time
+    users=[user(i,3+i%4) for i in range(200)]
+    start=time.monotonic()
+    result=match(users,P)
+    assert time.monotonic()-start<5
+    assert len(result['standby'])<10

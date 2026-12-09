@@ -58,3 +58,55 @@ def test_demo_payment_flow():
             c.execute('UPDATE seats SET deadline=now()-interval \'1 minute\' WHERE table_id IN (SELECT id FROM tables WHERE slot_id=%s)',(slot,))
             tick(c)
             assert c.execute('SELECT status FROM seats WHERE id=%s',(seats[1]['id'],)).fetchone()['status']=='released'
+
+def test_metrics_and_admin_catalog():
+    with TestClient(app) as client:
+        client.get('/login')
+        response=client.post('/login',data={'csrf':client.cookies['csrf'],'email':os.getenv('ADMIN_EMAIL','admin@unswipe.test'),'password':os.getenv('ADMIN_PASSWORD','test-admin-password')},follow_redirects=False)
+        assert response.status_code==303
+        for path in ('/admin','/admin/settings','/admin/venues','/admin/districts','/admin/metrics','/admin/venue-stats','/admin/export/seats','/admin/export/events','/admin/export/feedback'):
+            response=client.get(path)
+            assert response.status_code==200,path
+        assert 'Оценки 4–5' in client.get('/admin/metrics').text
+        assert client.get('/admin/metrics?price=290&source=direct').status_code==200
+
+def test_24_user_lifecycle():
+    from datetime import date,timedelta
+    from argon2 import PasswordHasher
+    from app.service import now,run,publish,tick
+    from app.worker import deliver
+    from app.notifier import FakeNotifier
+    from app.metrics import metrics
+    with TestClient(app):
+        with db() as c:
+            slot=c.execute("INSERT INTO slots(starts_at,demo) VALUES (%s,true) RETURNING id",(now()+timedelta(days=22),)).fetchone()['id']
+            hashed=PasswordHasher().hash('demo-password')
+            ids=[]
+            for i in range(24):
+                u=c.execute("INSERT INTO users(email,password,status,name,birth,gender,goal,size,districts,budget,interests,source) VALUES (%s,%s,'active',%s,%s,%s,'friends',4,ARRAY['north'],2,ARRAY['Кино','Музыка','Книги'],'test-24') RETURNING id",(f'{uuid4()}@example.test',hashed,f'Test {i}',date(2000,1,1),'m' if i%2 else 'f')).fetchone()['id']
+                ids.append(u)
+                c.execute("INSERT INTO requests(user_id,slot_id,activity) VALUES (%s,%s,'Ужин')",(u,slot))
+            result=run(c,slot);assert not result['standby']
+            publish(c,slot)
+            seats=c.execute("SELECT s.id,s.user_id FROM seats s JOIN tables t ON t.id=s.table_id WHERE t.slot_id=%s ORDER BY s.id",(slot,)).fetchall()
+            assert len(seats)==24
+            tokens=[]
+            for uid in ids:
+                token=uuid4().hex;tokens.append(token)
+                c.execute('INSERT INTO sessions VALUES (%s,%s,%s)',(token,uid,now()+timedelta(days=1)))
+            c.execute('UPDATE users SET chat_id=123456 WHERE id=%s',(ids[0],))
+        fake=FakeNotifier();deliver(fake);assert any(x[0]==123456 and 'http' in x[1] for x in fake.messages)
+        client=TestClient(app)
+        token_by_user=dict(zip(ids,tokens))
+        for seat in seats[:20]:
+            client.cookies.set('session',token_by_user[seat['user_id']])
+            client.get('/seat/'+str(seat['id']))
+            response=client.post(f'/seat/{seat["id"]}/pay',data={'csrf':client.cookies['csrf']},follow_redirects=False)
+            assert response.status_code==303
+        with db() as c:
+            c.execute("UPDATE seats SET deadline=now()-interval '1 minute' WHERE table_id IN (SELECT id FROM tables WHERE slot_id=%s)",(slot,))
+            tick(c)
+            counts={x['status']:x['n'] for x in c.execute("SELECT s.status,count(*) n FROM seats s JOIN tables t ON t.id=s.table_id WHERE t.slot_id=%s GROUP BY s.status",(slot,))}
+            assert counts=={'paid':20,'released':4}
+            stats=dict(metrics(c,now()-timedelta(days=1),now()+timedelta(days=23),'test-24',None))
+            assert stats['Заполняемость']=='83.3%' and stats['Конверсия оплаты']=='83.3%'
