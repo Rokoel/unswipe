@@ -29,16 +29,19 @@ def score(group,params):
     return sum(values)/max(1,len(values))
 
 def match(candidates,params):
-    pool=sorted(candidates,key=lambda a:a['id'])
+    pool=sorted(candidates,key=lambda a:(not a.get('priority',False),a['id']))
     tables=[]
     while pool:
         a=pool.pop(0)
         best=None
         for n in sorted(range(2,params['group_max']+1),key=lambda n:abs(n-a['size'])):
             compatible=[b for b in pool if pair(a,b,params) and abs(b['size']-n)<=1]
-            compatible.sort(key=lambda b:-score([a,b],params))
+            compatible.sort(key=lambda b:(not b.get('priority',False),-score([a,b],params),b['id']))
             group=[a]
-            for b in compatible:
+            while compatible and len(group)<n:
+                if n>=3 and a['goal'] in ('friends','dating'):
+                    compatible.sort(key=lambda b:(sum(x['gender']==b['gender'] for x in group),not b.get('priority',False),-score([a,b],params),b['id']))
+                b=compatible.pop(0)
                 trial=group+[b]
                 if all(pair(x,y,params) for x,y in combinations(trial,2)) and set.intersection(*(set(x['districts']) for x in trial)):
                     group=trial

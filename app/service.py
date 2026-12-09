@@ -20,7 +20,9 @@ def weekly(c):
 def candidates(c,slot):
     rows=c.execute("SELECT u.*,r.activity FROM requests r JOIN users u ON u.id=r.user_id WHERE r.slot_id=%s AND r.status='open' AND u.status='active'",(slot,)).fetchall()
     for u in rows:
-        u['age']=(now().date()-u['birth']).days//365
+        today=now().date(); birth=u['birth']
+        u['age']=today.year-birth.year-((today.month,today.day)<(birth.month,birth.day))
+        u['priority']=bool(u['priority_until'] and u['priority_until']>now())
         u['excluded']=[r['id'] for r in c.execute("SELECT to_id AS id FROM blocks WHERE from_id=%s UNION SELECT from_id FROM blocks WHERE to_id=%s UNION SELECT b.user_id FROM seats a JOIN seats b ON a.table_id=b.table_id WHERE a.user_id=%s AND a.status='attended' AND b.status='attended'",(u['id'],)*3)]
     return rows
 def run(c,slot):

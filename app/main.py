@@ -385,13 +385,32 @@ def report_review(r:Request,rid:int):
 @app.get('/admin/metrics')
 def metrics(r:Request):
     require(r,True)
+    start=r.query_params.get('start','2000-01-01')
+    end=r.query_params.get('end',(now().date()+timedelta(days=14)).isoformat())
+    try:
+        begin=date.fromisoformat(start); finish=date.fromisoformat(end)+timedelta(days=1)
+    except ValueError: raise HTTPException(400)
     with db() as c:
-        def count(sql): return c.execute(sql).fetchone()['n']
+        def count(sql): return c.execute(sql,(begin,finish)).fetchone()['n']
         def ratio(a,b): return f'{100*a/max(1,b):.1f}%'
-        paid=count('SELECT count(*) n FROM seats WHERE paid_at IS NOT NULL'); matched=count('SELECT count(*) n FROM seats'); req=count('SELECT count(*) n FROM requests'); active=count("SELECT count(*) n FROM users WHERE status='active' AND role='guest'"); total=count("SELECT count(*) n FROM users WHERE role='guest'"); rate=count('SELECT count(DISTINCT user_id) n FROM requests'); no=count("SELECT count(*) n FROM seats WHERE status='no_show'"); avg=count('SELECT coalesce(avg(rating),0) n FROM feedback')
-        repeat=count('SELECT count(*) n FROM (SELECT user_id FROM seats WHERE paid_at IS NOT NULL GROUP BY user_id HAVING count(*)>1) a'); payers=count('SELECT count(DISTINCT user_id) n FROM seats WHERE paid_at IS NOT NULL')
-        values=[('Анкеты',ratio(active,total)),('Заявки',ratio(rate,active)),('Заполняемость',ratio(paid,req)),('Оплата',ratio(paid,matched)),('Повторные встречи',ratio(repeat,payers)),('Неявки',ratio(no,paid)),('Оценка',f'{avg:.2f}')]
-    return page(r,'Метрики','<div class="grid">'+''.join(f'<article><div class="price">{v}</div>{k}</article>' for k,v in values)+'</div>'+''.join(f'<p><a href="/admin/export/{x}">CSV: {x}</a></p>' for x in ('events','seats','feedback')))
+        paid=count("SELECT count(*) n FROM seats s JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id WHERE s.paid_at IS NOT NULL AND l.starts_at >= %s AND l.starts_at < %s")
+        matched=count("SELECT count(*) n FROM seats s JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
+        req=count("SELECT count(*) n FROM requests r JOIN slots l ON l.id=r.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s AND r.status<>'cancelled'")
+        signup=count("SELECT count(*) n FROM events WHERE name='signup' AND ts >= %s AND ts < %s")
+        onboard=count("SELECT count(*) n FROM events WHERE name='onboarding_done' AND ts >= %s AND ts < %s")
+        active=c.execute("SELECT count(*) n FROM users WHERE status='active' AND role='guest'").fetchone()['n']
+        rate=count("SELECT count(DISTINCT user_id) n FROM events WHERE name='request_created' AND ts >= %s AND ts < %s")
+        no=count("SELECT count(*) n FROM seats WHERE status='no_show' AND paid_at >= %s AND paid_at < %s")
+        avg=count("SELECT coalesce(avg(f.rating),0) n FROM feedback f JOIN seats s ON s.id=f.seat_id JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
+        repeat=count("SELECT count(DISTINCT a.user_id) n FROM seats a JOIN seats b ON a.user_id=b.user_id AND b.paid_at>a.paid_at AND b.paid_at<=a.paid_at+interval '30 days' WHERE a.paid_at >= %s AND a.paid_at < %s")
+        payers=count("SELECT count(DISTINCT user_id) n FROM seats WHERE paid_at >= %s AND paid_at < %s")
+        mutual=count("SELECT count(DISTINCT a.table_id) n FROM choices a JOIN choices b ON a.from_id=b.to_id AND a.to_id=b.from_id AND a.table_id=b.table_id JOIN tables t ON t.id=a.table_id JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
+        tables=count("SELECT count(*) n FROM tables t JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
+        minutes=count("SELECT coalesce(avg(t.minutes),0) n FROM tables t JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
+        values=[('Анкеты',ratio(onboard,signup)),('Заявки',ratio(rate,active)),('Заполняемость',ratio(paid,req)),('Оплата',ratio(paid,matched)),('Повторные встречи',ratio(repeat,payers)),('Неявки',ratio(no,paid)),('Оценка',f'{avg:.2f}'),('Взаимный выбор',ratio(mutual,tables)),('Минуты оператора',f'{minutes:.1f}')]
+    filters=f'<form method="get">{field("start","С","date",start)}{field("end","По","date",end)}<button>Показать</button></form>'
+    return page(r,'Метрики',filters+'<div class="grid">'+''.join(f'<article><div class="price">{v}</div>{k}</article>' for k,v in values)+'</div>'+''.join(f'<p><a href="/admin/export/{x}">CSV: {x}</a></p>' for x in ('events','seats','feedback')))
+
 @app.get('/admin/export/{name}')
 def export(r:Request,name:str):
     require(r,True)
