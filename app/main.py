@@ -1409,10 +1409,10 @@ def venue_stats(r: Request):
     require(r, True)
     with db() as c:
         rows = c.execute(
-            "SELECT v.id,v.name,to_char(l.starts_at AT TIME ZONE 'Europe/Moscow','YYYY-MM') month,count(*) FILTER (WHERE s.status='attended') guests FROM venues v JOIN tables t ON t.venue_id=v.id JOIN slots l ON l.id=t.slot_id JOIN seats s ON s.table_id=t.id GROUP BY v.id,month ORDER BY month DESC,v.name"
+            "SELECT v.id,v.name,to_char(l.starts_at AT TIME ZONE 'Europe/Moscow','YYYY-MM') AS visit_month,count(*) FILTER (WHERE s.status='attended') guests FROM venues v JOIN tables t ON t.venue_id=v.id JOIN slots l ON l.id=t.slot_id JOIN seats s ON s.table_id=t.id GROUP BY v.id,visit_month ORDER BY visit_month DESC,v.name"
         ).fetchall()
     if r.query_params.get("csv"):
-        return csv_response("venue_stats", ["id", "name", "month", "guests"], rows)
+        return csv_response("venue_stats", ["id", "name", "visit_month", "guests"], rows)
     return page(
         r,
         "Посещения заведений",
