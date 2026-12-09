@@ -7,3 +7,5 @@ argon2-cffi
 httpx
 networkx
 pytest
+
+APScheduler>=3.10,<4

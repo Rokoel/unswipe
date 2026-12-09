@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ title }} · Unswipe</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/theme.js"></script>
+</head>
+<body>
+  <header><a class="brand" href="/">Unswipe<span>.</span></a><nav>{{ nav|safe }}<button type="button" id="theme" aria-label="Тема">◐</button></nav></header>
+  <main><div class="eyebrow">МОСКВА · ЖИВЫЕ ВСТРЕЧИ</div><h1>{{ title }}</h1>{{ body|safe }}</main>
+  <footer><a href="/help">Помощь</a> · <a href="/legal">Правила и конфиденциальность</a> · Unswipe 2026</footer>
+</body>
+</html>

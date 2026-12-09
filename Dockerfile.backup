@@ -1,0 +1,4 @@
+FROM postgres:16
+RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
+COPY scripts/backup.sh /usr/local/bin/backup.sh
+ENTRYPOINT ["sh","/usr/local/bin/backup.sh"]

@@ -1,11 +1,13 @@
 import os,secrets,html,csv,io
-from urllib.parse import quote
+from urllib.parse import quote,urlencode
 from datetime import date,timedelta,datetime
 from contextlib import asynccontextmanager
 from fastapi import FastAPI,Request,HTTPException
 from fastapi.responses import HTMLResponse,RedirectResponse,PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from argon2 import PasswordHasher
+from jinja2 import Environment,FileSystemLoader,select_autoescape
+TEMPLATES=Environment(loader=FileSystemLoader("templates"),autoescape=select_autoescape(["html"]))
 from app.db import db,init,settings,Jsonb
 from app.catalog import seed_venues
 from app.service import now,event,notify,weekly,run,publish,MSK,candidates,feedback_at,cancel_table,make_seat,match_notice,seat_notifications
@@ -28,7 +30,7 @@ def page(r,title,body):
     if u:
         with db() as c: unread=c.execute('SELECT count(*) n FROM notifications WHERE user_id=%s AND read_at IS NULL',(u['id'],)).fetchone()['n']
         if unread: nav=nav.replace('>Уведомления<',f'>Уведомления ({unread})<')
-    return HTMLResponse(f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} · Unswipe</title><link rel="stylesheet" href="/static/style.css"><script defer src="/static/theme.js"></script></head><body><header><a class="brand" href="/">Unswipe<span>.</span></a><nav>{nav}<button type="button" id="theme" aria-label="Тема">◐</button></nav></header><main><div class="eyebrow">МОСКВА · ЖИВЫЕ ВСТРЕЧИ</div><h1>{e(title)}</h1>{body}</main><footer><a href="/help">Помощь</a> · <a href="/legal">Правила и конфиденциальность</a> · Unswipe 2026</footer></body></html>')
+    return HTMLResponse(TEMPLATES.get_template('base.html').render(title=title,nav=nav,body=body))
 def require(r,admin=False):
     u=r.state.user
     if not u or u['status'] in ('deleted','suspended') or (admin and u['role']=='guest'): raise HTTPException(403,'Доступ запрещён')
@@ -292,7 +294,7 @@ def admin_slot(r:Request,slot:int):
             body+=form(r,f'/admin/slot/{slot}/move',field('user','ID участника','number')+select('target','Переместить в',[(i,f'Компания {i+1}') for i in range(len(s['result']['tables']))]+[(-1,'Резерв')]),'Переместить')
             body+=f'<article>Резерв: {e(s["result"]["standby"])}</article>'+form(r,f'/admin/slot/{slot}/publish','<label><input type="checkbox" name="override">Переопределить ограничения (кроме безопасности)</label><label>Причина<input name="reason"></label>','Опубликовать')
         for t in c.execute('SELECT t.*,v.name FROM tables t JOIN venues v ON v.id=t.venue_id WHERE slot_id=%s',(slot,)):
-            body+=f'<article><h2>{e(t["name"])} · {e(t["activity"])}</h2>'+form(r,f'/admin/table/{t["id"]}',field('booking','Бронь',value=t['booking'])+field('minutes','Минуты оператора','number',t['minutes']))
+            body+=f'<article><h2>{e(t["name"])} · {e(t["activity"])}</h2><p>{e(status_label(t["status"]))}</p>'+form(r,f'/admin/table/{t["id"]}',field('booking','Бронь',value=t['booking'])+field('minutes','Минуты оператора','number',t['minutes']))
             for a in c.execute('SELECT s.*,u.name FROM seats s JOIN users u ON u.id=s.user_id WHERE table_id=%s',(t['id'],)):
                 body+=f'<p>{e(a["name"])} · {e(status_label(a["status"]))}</p>'
                 if a['status']=='paid' and s['starts_at']<=now(): body+=form(r,f'/admin/attendance/{a["id"]}',select('status','Посещаемость',[('attended','Пришёл'),('no_show','Не пришёл')]),'Отметить')
@@ -311,10 +313,7 @@ async def admin_run(r:Request,slot:int,action:str):
         if action=='cancel' and s['status']!='cancelled':
             c.execute("UPDATE slots SET status='cancelled' WHERE id=%s",(slot,))
             c.execute("UPDATE requests SET status='cancelled' WHERE slot_id=%s AND status IN ('open','standby')",(slot,))
-            for seat in c.execute("UPDATE seats SET status='cancelled_by_us' WHERE table_id IN (SELECT id FROM tables WHERE slot_id=%s) AND status IN ('paid','awaiting_payment') RETURNING *",(slot,)).fetchall():
-                notify(c,seat['user_id'],f'cancel:{seat["id"]}','Встреча отменена организатором.')
-                c.execute("UPDATE users SET priority_until=now()+interval '14 days' WHERE id=%s",(seat['user_id'],))
-            c.execute("UPDATE tables SET status='cancelled' WHERE slot_id=%s",(slot,))
+            for table in c.execute("SELECT id FROM tables WHERE slot_id=%s AND status NOT IN ('cancelled','done')",(slot,)).fetchall(): cancel_table(c,table['id'])
         elif action=='run' and s['status'] in ('open','matching'): run(c,slot)
         elif action=='publish':
             if f.get('override') and not str(f.get('reason','')).strip(): raise HTTPException(400,'Укажите причину')
@@ -386,14 +385,14 @@ async def venue(r:Request,vid:int):
 def config(r:Request):
     if require(r,True)['role']!='admin': raise HTTPException(403)
     with db() as c: p=settings(c)
-    return page(r,'Настройки','<p><a href="/admin/operators">Управление операторами →</a> · <a href="/admin/districts">Районы →</a></p>'+form(r,'/admin/settings',''.join(field(k,k,'text',v) for k,v in p.items())))
+    return page(r,'Настройки','<p><a href="/admin/operators">Управление операторами →</a> · <a href="/admin/districts">Районы →</a></p>'+form(r,'/admin/settings',''.join(field(k,k,'text',v).replace(' required','') if k=='help_contact' else field(k,k,'text',v) for k,v in p.items())))
 @app.post('/admin/settings')
 async def config_post(r:Request):
     if require(r,True)['role']!='admin': raise HTTPException(403)
     f=await r.form()
     with db() as c:
         p=settings(c); new={k:type(v)(f[k]) for k,v in p.items()}
-        if not 3<=new['group_min']<=new['group_max']<=6 or not 0<=new['interest_weight']<=1 or any(v<0 for v in new.values() if isinstance(v,(int,float))) or not 0<=new['feedback_next_day_hour']<=23: raise HTTPException(400)
+        if not 3<=new['group_min']<=new['group_target']<=new['group_max']<=6 or not 0<=new['interest_weight']<=1 or any(v<0 for v in new.values() if isinstance(v,(int,float))) or not 0<=new['feedback_next_day_hour']<=23: raise HTTPException(400)
         for k,v in new.items(): c.execute('INSERT INTO settings VALUES (%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value',(k,Jsonb(v)))
     return red('/admin/settings')
 @app.get('/admin/users')
@@ -420,39 +419,38 @@ def report_review(r:Request,rid:int):
 @app.get('/admin/metrics')
 def metrics(r:Request):
     require(r,True)
-    start=r.query_params.get('start','2000-01-01')
-    end=r.query_params.get('end',(now().date()+timedelta(days=14)).isoformat())
-    try:
-        begin=date.fromisoformat(start); finish=date.fromisoformat(end)+timedelta(days=1)
+    from app.metrics import filters,metrics as calculate
+    try: args=filters(r.query_params)
     except ValueError: raise HTTPException(400)
+    begin,end,source,price=args
     with db() as c:
-        def count(sql): return c.execute(sql,(begin,finish)).fetchone()['n']
-        def ratio(a,b): return f'{100*a/max(1,b):.1f}%'
-        paid=count("SELECT count(*) n FROM seats s JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id WHERE s.paid_at IS NOT NULL AND l.starts_at >= %s AND l.starts_at < %s")
-        matched=count("SELECT count(*) n FROM seats s JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
-        req=count("SELECT count(*) n FROM requests r JOIN slots l ON l.id=r.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s AND r.status<>'cancelled'")
-        signup=count("SELECT count(*) n FROM events WHERE name='signup' AND ts >= %s AND ts < %s")
-        onboard=count("SELECT count(*) n FROM events WHERE name='onboarding_done' AND ts >= %s AND ts < %s")
-        active=c.execute("SELECT count(*) n FROM users WHERE status='active' AND role='guest'").fetchone()['n']
-        rate=count("SELECT count(DISTINCT user_id) n FROM events WHERE name='request_created' AND ts >= %s AND ts < %s")
-        no=count("SELECT count(*) n FROM seats WHERE status='no_show' AND paid_at >= %s AND paid_at < %s")
-        avg=count("SELECT coalesce(avg(f.rating),0) n FROM feedback f JOIN seats s ON s.id=f.seat_id JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
-        repeat=count("SELECT count(DISTINCT a.user_id) n FROM seats a JOIN seats b ON a.user_id=b.user_id AND b.paid_at>a.paid_at AND b.paid_at<=a.paid_at+interval '30 days' WHERE a.paid_at >= %s AND a.paid_at < %s")
-        payers=count("SELECT count(DISTINCT user_id) n FROM seats WHERE paid_at >= %s AND paid_at < %s")
-        mutual=count("SELECT count(DISTINCT a.table_id) n FROM choices a JOIN choices b ON a.from_id=b.to_id AND a.to_id=b.from_id AND a.table_id=b.table_id JOIN tables t ON t.id=a.table_id JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
-        tables=count("SELECT count(*) n FROM tables t JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
-        minutes=count("SELECT coalesce(avg(t.minutes),0) n FROM tables t JOIN slots l ON l.id=t.slot_id WHERE l.starts_at >= %s AND l.starts_at < %s")
-        values=[('Анкеты',ratio(onboard,signup)),('Заявки',ratio(rate,active)),('Заполняемость',ratio(paid,req)),('Оплата',ratio(paid,matched)),('Повторные встречи',ratio(repeat,payers)),('Неявки',ratio(no,paid)),('Оценка',f'{avg:.2f}'),('Взаимный выбор',ratio(mutual,tables)),('Минуты оператора',f'{minutes:.1f}')]
-    filters=f'<form method="get">{field("start","С","date",start)}{field("end","По","date",end)}<button>Показать</button></form>'
-    return page(r,'Метрики',filters+'<div class="grid">'+''.join(f'<article><div class="price">{v}</div>{k}</article>' for k,v in values)+'</div>'+''.join(f'<p><a href="/admin/export/{x}">CSV: {x}</a></p>' for x in ('events','seats','feedback')))
-
+        values=calculate(c,*args)
+        sources=[('', 'Все источники')]+[(x['source'],x['source']) for x in c.execute('SELECT DISTINCT source FROM users WHERE source IS NOT NULL ORDER BY source')]
+        prices=[('', 'Все цены')]+[(x['price'],x['price']) for x in c.execute('SELECT DISTINCT price FROM seats ORDER BY price')]
+    query=urlencode(dict(start=begin.date().isoformat(),end=(end.date()-timedelta(days=1)).isoformat(),source=source,price=price if price is not None else ''))
+    controls='<form method="get">'+field('start','С','date',begin.date())+field('end','По','date',end.date()-timedelta(days=1))+select('source','Источник',sources,source)+select('price','Стоимость',prices,price if price is not None else '')+'<button>Показать</button></form>'
+    return page(r,'Метрики',controls+'<div class="grid">'+''.join(f'<article><div class="price">{e(v)}</div>{e(k)}</article>' for k,v in values)+'</div>'+''.join(f'<p><a href="/admin/export/{x}?{e(query)}">CSV: {x}</a></p>' for x in ('events','seats','feedback'))+'<a href="/admin/venue-stats">Посещения заведений →</a>')
+def csv_response(name,columns,rows):
+    output=io.StringIO();w=csv.writer(output);w.writerow(columns)
+    def safe(value):
+        return "'"+value if isinstance(value,str) and value.startswith(('=','+','-','@')) else value
+    w.writerows([[safe(x.get(k)) for k in columns] for x in rows])
+    return PlainTextResponse(output.getvalue(),media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="{name}.csv"'})
 @app.get('/admin/export/{name}')
 def export(r:Request,name:str):
     require(r,True)
     if name not in ('events','seats','feedback'): raise HTTPException(404)
-    with db() as c:
-        cursor=c.execute('SELECT * FROM '+name); output=io.StringIO(); w=csv.writer(output); w.writerow([d.name for d in cursor.description]); w.writerows([list(x.values()) for x in cursor])
-    return PlainTextResponse(output.getvalue(),media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="{name}.csv"'})
+    from app.metrics import filters,export_rows
+    try: args=filters(r.query_params)
+    except ValueError: raise HTTPException(400)
+    with db() as c: columns,rows=export_rows(c,name,*args)
+    return csv_response(name,columns,rows)
+@app.get('/admin/venue-stats')
+def venue_stats(r:Request):
+    require(r,True)
+    with db() as c: rows=c.execute("SELECT v.id,v.name,to_char(l.starts_at AT TIME ZONE 'Europe/Moscow','YYYY-MM') month,count(*) FILTER (WHERE s.status='attended') guests FROM venues v JOIN tables t ON t.venue_id=v.id JOIN slots l ON l.id=t.slot_id JOIN seats s ON s.table_id=t.id GROUP BY v.id,month ORDER BY month DESC,v.name").fetchall()
+    if r.query_params.get('csv'): return csv_response('venue_stats',['id','name','month','guests'],rows)
+    return page(r,'Посещения заведений','<a href="?csv=1">CSV</a>'+''.join(f'<article>{e(x["name"])} · {e(x["month"])} · гостей: {x["guests"]}</article>' for x in rows))
 @app.get('/admin/operators')
 def operators(r:Request):
     if require(r,True)['role']!='admin': raise HTTPException(403)
