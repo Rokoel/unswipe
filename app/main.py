@@ -1,4 +1,5 @@
 import os,secrets,html,csv,io
+from urllib.parse import quote
 from datetime import date,timedelta,datetime
 from contextlib import asynccontextmanager
 from fastapi import FastAPI,Request,HTTPException
@@ -11,6 +12,8 @@ from app.service import now,event,notify,weekly,run,publish,MSK,candidates
 from matching.engine import valid,score
 ph=PasswordHasher()
 def e(x): return html.escape(str(x if x is not None else ''))
+STATUS={'open':'Открыта','matching':'Подбор','published':'Опубликована','matched':'Компания найдена','standby':'В резерве','awaiting_payment':'Ожидает оплаты','paid':'Оплачено','released':'Срок оплаты истёк','cancelled':'Отменена','cancelled_by_user':'Отменено вами','late_cancel':'Поздняя отмена','cancelled_by_us':'Отменено организатором','attended':'Посетил','no_show':'Неявка','active':'Активен','suspended':'Приостановлен','onboarding':'Заполняет анкету'}
+def status_label(value): return STATUS.get(value,value)
 def red(url): return RedirectResponse(url,303)
 def field(name,label,kind='text',value=''): return f'<label>{e(label)}<input name="{name}" type="{kind}" value="{e(value)}" required></label>'
 def select(name,label,options,value=None):
@@ -21,7 +24,7 @@ def page(r,title,body):
     u=r.state.user
     nav='<a href="/book">Встречи</a><a href="/meetings">Мои встречи</a><a href="/inbox">Уведомления</a><a href="/profile">Профиль</a>'
     if not u: nav='<a href="/login">Войти</a><a class="pill" href="/signup">Регистрация</a>'
-    elif u['role']!='guest': nav='<a href="/admin">Управление</a><a href="/admin/venues">Места</a><a href="/admin/settings">Настройки</a><a href="/admin/metrics">Метрики</a>'
+    elif u['role']!='guest': nav='<a href="/admin">Управление</a><a href="/admin/venues">Места</a><a href="/admin/settings">Настройки</a><a href="/admin/metrics">Метрики</a><a href="/inbox">Уведомления</a>'
     return HTMLResponse(f'<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e(title)} · Unswipe</title><link rel="stylesheet" href="/static/style.css"><script defer src="/static/theme.js"></script></head><body><header><a class="brand" href="/">Unswipe<span>.</span></a><nav>{nav}<button type="button" id="theme" aria-label="Тема">◐</button></nav></header><main><div class="eyebrow">МОСКВА · ЖИВЫЕ ВСТРЕЧИ</div><h1>{e(title)}</h1>{body}</main><footer><a href="/help">Помощь</a> · <a href="/legal">Правила и конфиденциальность</a> · Unswipe 2026</footer></body></html>')
 def require(r,admin=False):
     u=r.state.user
@@ -170,7 +173,7 @@ def meetings(r:Request):
     with db() as c:
         rows=c.execute('SELECT s.*,l.starts_at,t.activity FROM seats s JOIN tables t ON t.id=s.table_id JOIN slots l ON l.id=t.slot_id WHERE s.user_id=%s ORDER BY l.starts_at DESC',(u['id'],)).fetchall()
         reqs=c.execute('SELECT r.*,s.starts_at FROM requests r JOIN slots s ON s.id=r.slot_id WHERE r.user_id=%s',(u['id'],)).fetchall()
-    return page(r,'Мои встречи','<p><a href="/inbox">Проверить уведомления →</a></p>'+''.join(f'<article><h2>{e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><a href="/seat/{s["id"]}">{e(s["status"])} · {s["price"]} ₽ →</a></article>' for s in rows)+''.join(f'<article>Заявка: {e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M} · {e(s["status"])}</article>' for s in reqs)+'<a href="/book">Новая заявка →</a>')
+    return page(r,'Мои встречи','<p><a href="/inbox">Проверить уведомления →</a></p>'+''.join(f'<article><h2>{e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><a href="/seat/{s["id"]}">{e(status_label(s["status"]))} · {s["price"]} ₽ →</a></article>' for s in rows)+''.join(f'<article>Заявка: {e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M} · {e(status_label(s["status"]))}</article>' for s in reqs)+'<a href="/book">Новая заявка →</a>')
 @app.get('/inbox')
 def inbox(r:Request):
     u=require(r)
@@ -188,10 +191,10 @@ def seat(r:Request,sid:int):
     with db() as c:
         s=seat_row(c,sid,u['id']); p=settings(c)
         hours=(s['starts_at']-now()).total_seconds()/3600
-        body=f'<article><h2>{e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><p>{e(s["status"])}</p><p class="price">{s["price"]} ₽</p>'
+        body=f'<article><h2>{e(s["activity"])} · {s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><p>{e(status_label(s["status"]))}</p><p class="price">{s["price"]} ₽</p>'
         if s['status']=='awaiting_payment' and s['deadline']>now(): body+=form(r,f'/seat/{sid}/pay','<p>Демо-версия: деньги не списываются.</p>','Оплатить (тест)')
         if s['status']=='paid' and hours>0:
-            if hours<=p['reveal_hours']: body+=f'<h2>{e(s["name"])}</h2><p>{e(s["address"])}</p>'+form(r,f'/seat/{sid}/confirm','','Я приду')
+            if hours<=p['reveal_hours']: body+=f'<h2>{e(s["name"])}</h2><p>{e(s["address"])}</p><p><a href="https://yandex.ru/maps/?text={quote(s["address"]+", Москва")}">На карте →</a></p>'+form(r,f'/seat/{sid}/confirm','','Я приду')
             body+=form(r,f'/seat/{sid}/cancel','','Не смогу')
         if s['status']=='attended' and hours<=-p['feedback_hours']:
             peers=c.execute("SELECT u.id,u.name FROM seats s JOIN users u ON u.id=s.user_id WHERE s.table_id=%s AND s.user_id<>%s AND s.status='attended'",(s['table_id'],u['id'])).fetchall()
@@ -242,7 +245,7 @@ def admin(r:Request):
         slots=c.execute('SELECT s.*,(SELECT count(*) FROM requests WHERE slot_id=s.id) n FROM slots s ORDER BY starts_at DESC').fetchall()
     body='<div class="grid"><a class="pill" href="/admin/users">Пользователи</a><a class="pill" href="/admin/reports">Жалобы</a></div>'+form(r,'/admin/slot',field('starts','Новая встреча (МСК)','datetime-local'),'Добавить')
     for s in slots:
-        body+=f'<article><h2>{s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><p>{e(s["status"])} · Заявок: {s["n"]}</p><a href="/admin/slot/{s["id"]}">Открыть →</a></article>'
+        body+=f'<article><h2>{s["starts_at"].astimezone(MSK):%d.%m %H:%M}</h2><p>{e(status_label(s["status"]))} · Заявок: {s["n"]}</p><a href="/admin/slot/{s["id"]}">Открыть →</a></article>'
     return page(r,'Управление встречами',body+form(r,'/logout','','Выйти'))
 @app.post('/admin/slot')
 async def new_slot(r:Request):
@@ -255,7 +258,7 @@ def admin_slot(r:Request,slot:int):
     with db() as c:
         s=c.execute('SELECT * FROM slots WHERE id=%s',(slot,)).fetchone()
         if not s: raise HTTPException(404)
-        body=f'<p>{e(s["status"])}</p>'+form(r,f'/admin/slot/{slot}/cancel','','Отменить встречу')
+        body=f'<p>{e(status_label(s["status"]))}</p>'+form(r,f'/admin/slot/{slot}/cancel','','Отменить встречу')
         if s['status'] in ('open','matching'): body+=form(r,f'/admin/slot/{slot}/run','','Запустить подбор')
         if s['status']=='matching':
             for i,t in enumerate(s['result']['tables']):
@@ -267,7 +270,7 @@ def admin_slot(r:Request,slot:int):
         for t in c.execute('SELECT t.*,v.name FROM tables t JOIN venues v ON v.id=t.venue_id WHERE slot_id=%s',(slot,)):
             body+=f'<article><h2>{e(t["name"])} · {e(t["activity"])}</h2>'+form(r,f'/admin/table/{t["id"]}',field('booking','Бронь',value=t['booking'])+field('minutes','Минуты оператора','number',t['minutes']))
             for a in c.execute('SELECT s.*,u.name FROM seats s JOIN users u ON u.id=s.user_id WHERE table_id=%s',(t['id'],)):
-                body+=f'<p>{e(a["name"])} · {e(a["status"])}</p>'
+                body+=f'<p>{e(a["name"])} · {e(status_label(a["status"]))}</p>'
                 if a['status']=='paid' and s['starts_at']<=now(): body+=form(r,f'/admin/attendance/{a["id"]}',select('status','Посещаемость',[('attended','Пришёл'),('no_show','Не пришёл')]),'Отметить')
             body+='</article>'
     return page(r,'Встреча',body)
@@ -365,7 +368,7 @@ async def config_post(r:Request):
 def users(r:Request):
     require(r,True)
     with db() as c: rows=c.execute("SELECT id,name,email,status FROM users WHERE role='guest' AND status<>'deleted' AND (email ILIKE %s OR name ILIKE %s) ORDER BY id",('%'+r.query_params.get('q','')+'%',)*2).fetchall()
-    return page(r,'Пользователи','<form method="get"><input name="q" placeholder="Поиск"><button>Найти</button></form>'+''.join(f'<article>{e(x["name"])} · {e(x["email"])} · {e(x["status"])}'+form(r,f'/admin/user/{x["id"]}',select('status','Статус',[('active','Активен'),('suspended','Приостановлен')],x['status']))+'</article>' for x in rows))
+    return page(r,'Пользователи','<form method="get"><input name="q" placeholder="Поиск"><button>Найти</button></form>'+''.join(f'<article>{e(x["name"])} · {e(x["email"])} · {e(status_label(x["status"]))}'+form(r,f'/admin/user/{x["id"]}',select('status','Статус',[('active','Активен'),('suspended','Приостановлен')],x['status']))+'</article>' for x in rows))
 @app.post('/admin/user/{uid}')
 async def user_edit(r:Request,uid:int):
     require(r,True); f=await r.form()
