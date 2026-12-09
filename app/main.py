@@ -31,7 +31,8 @@ from app.service import (
     seat_notifications,
     weekly,
 )
-from matching.engine import districts, score, valid
+from matching.engine import districts, score, valid, pair
+from itertools import combinations
 
 TEMPLATES = Environment(
     loader=FileSystemLoader("templates"), autoescape=select_autoescape(["html"])
@@ -592,11 +593,11 @@ async def book_post(r: Request, slot: int):
     f = await r.form()
     with db() as c:
         p = settings(c)
-        c.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (u["id"],))
         s = c.execute(
-            "SELECT * FROM slots WHERE id=%s AND status='open' AND starts_at>now()+%s",
+            "SELECT * FROM slots WHERE id=%s AND status='open' AND starts_at>now()+%s FOR UPDATE",
             (slot, timedelta(hours=p["cutoff_hours"])),
         ).fetchone()
+        c.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (u["id"],))
         n = c.execute(
             "SELECT count(*) n FROM requests WHERE user_id=%s AND status='open'",
             (u["id"],),
@@ -608,7 +609,7 @@ async def book_post(r: Request, slot: int):
         ).fetchone():
             raise HTTPException(400)
         result = c.execute(
-            "INSERT INTO requests(user_id,slot_id,activity) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id",
+            "INSERT INTO requests(user_id,slot_id,activity) VALUES (%s,%s,%s) ON CONFLICT(user_id,slot_id) DO UPDATE SET status='open',activity=excluded.activity,created_at=now(),at_cutoff=false WHERE requests.status='cancelled' RETURNING id",
             (u["id"], slot, f["activity"]),
         ).fetchone()
         if result:
@@ -625,7 +626,7 @@ def meetings(r: Request):
             (u["id"],),
         ).fetchall()
         reqs = c.execute(
-            "SELECT r.*,s.starts_at FROM requests r JOIN slots s ON s.id=r.slot_id WHERE r.user_id=%s",
+            "SELECT r.*,s.starts_at,s.status slot_status FROM requests r JOIN slots s ON s.id=r.slot_id WHERE r.user_id=%s",
             (u["id"],),
         ).fetchall()
     return page(
@@ -637,7 +638,13 @@ def meetings(r: Request):
             for s in rows
         )
         + "".join(
-            f"<article>Заявка: {e(s['activity'])} · {s['starts_at'].astimezone(MSK):%d.%m %H:%M} · {e(status_label(s['status']))}</article>"
+            f"<article>Заявка: {e(s['activity'])} · {s['starts_at'].astimezone(MSK):%d.%m %H:%M} · {e(status_label(s['status']))}"
+            + (
+                form(r, f"/request/{s['id']}/cancel", "", "Отменить заявку")
+                if s["status"] == "open" and s["slot_status"] == "open"
+                else ""
+            )
+            + "</article>"
             for s in reqs
         )
         + '<a href="/book">Новая заявка →</a>',
@@ -784,8 +791,16 @@ async def seat_action(r: Request, sid: int, action: str):
             )
             for peer in f.getlist("again"):
                 c.execute(
-                    "INSERT INTO choices(from_id,to_id,table_id) SELECT %s,user_id,%s FROM seats WHERE table_id=%s AND user_id=%s AND user_id<>%s AND status='attended' ON CONFLICT DO NOTHING",
-                    (u["id"], s["table_id"], s["table_id"], int(peer), u["id"]),
+                    "INSERT INTO choices(from_id,to_id,table_id) SELECT %s,user_id,%s FROM seats WHERE table_id=%s AND user_id=%s AND user_id<>%s AND status='attended' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.from_id=%s AND b.to_id=seats.user_id) OR (b.to_id=%s AND b.from_id=seats.user_id)) ON CONFLICT DO NOTHING",
+                    (
+                        u["id"],
+                        s["table_id"],
+                        s["table_id"],
+                        int(peer),
+                        u["id"],
+                        u["id"],
+                        u["id"],
+                    ),
                 )
             event(c, u["id"], "feedback_submitted", {"seat_id": sid})
             for peer in c.execute(
@@ -833,6 +848,10 @@ async def peer_action(r: Request, sid: int, action: str, peer: int):
                 c.execute(
                     "INSERT INTO blocks VALUES (%s,%s) ON CONFLICT DO NOTHING",
                     (u["id"], peer),
+                )
+                c.execute(
+                    "DELETE FROM choices WHERE (from_id=%s AND to_id=%s) OR (from_id=%s AND to_id=%s)",
+                    (u["id"], peer, peer, u["id"]),
                 )
             if (
                 c.execute(
@@ -1587,7 +1606,7 @@ async def table_action(r: Request, tid: int, action: str):
             uid = int(f["user"])
             p = settings(c)
             if not c.execute(
-                "SELECT 1 FROM requests WHERE user_id=%s AND slot_id=%s AND status='standby'",
+                "SELECT 1 FROM requests WHERE user_id=%s AND slot_id=%s AND status='standby' FOR UPDATE",
                 (uid, t["slot_id"]),
             ).fetchone():
                 raise HTTPException(400)
@@ -1606,7 +1625,9 @@ async def table_action(r: Request, tid: int, action: str):
             group = [lookup[i] for i in members + [uid]]
             if (
                 len(group) > min(t["target_size"], t["max_size"])
-                or not valid(group, p)
+                or any(not pair(a, b, p) for a, b in combinations(group, 2))
+                or any(abs(u["size"] - t["target_size"]) > 1 for u in group)
+                or (t["target_size"] == 2 and len(group) == 2 and not valid(group, p))
                 or any(
                     t["district"] not in u["districts"]
                     or t["budget"] != u["budget"]
@@ -1628,3 +1649,26 @@ async def table_action(r: Request, tid: int, action: str):
         else:
             raise HTTPException(404)
     return red(f"/admin/slot/{t['slot_id']}")
+
+
+@app.post("/request/{rid}/cancel")
+def request_cancel(r: Request, rid: int):
+    u = require(r)
+    with db() as c:
+        req = c.execute(
+            "SELECT slot_id FROM requests WHERE id=%s AND user_id=%s", (rid, u["id"])
+        ).fetchone()
+        if not req:
+            raise HTTPException(404)
+        slot = c.execute(
+            "SELECT status,starts_at FROM slots WHERE id=%s FOR UPDATE",
+            (req["slot_id"],),
+        ).fetchone()
+        if slot["status"] == "open" and slot["starts_at"] > now() + timedelta(
+            hours=settings(c)["cutoff_hours"]
+        ):
+            c.execute(
+                "UPDATE requests SET status='cancelled' WHERE id=%s AND user_id=%s AND status='open'",
+                (rid, u["id"]),
+            )
+    return red("/meetings")

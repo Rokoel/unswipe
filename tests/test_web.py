@@ -55,6 +55,26 @@ def test_signup_and_login():
                 ).fetchone()["status"]
                 == "active"
             )
+        with db() as c:
+            slot = c.execute(
+                "SELECT id FROM slots WHERE status='open' AND starts_at>now()+interval '52 hours' ORDER BY starts_at LIMIT 1"
+            ).fetchone()["id"]
+        assert post(f"/book/{slot}", {"activity": "Ужин"}).status_code == 303
+        assert "Отменить заявку" in client.get("/meetings").text
+        with db() as c:
+            req = c.execute(
+                "SELECT r.id FROM requests r JOIN users u ON u.id=r.user_id WHERE u.email=%s AND r.slot_id=%s",
+                (email, slot),
+            ).fetchone()["id"]
+        assert post(f"/request/{req}/cancel", {}).status_code == 303
+        with db() as c:
+            assert (
+                c.execute("SELECT status FROM requests WHERE id=%s", (req,)).fetchone()[
+                    "status"
+                ]
+                == "cancelled"
+            )
+        assert post(f"/book/{slot}", {"activity": "Ужин"}).status_code == 303
         assert post("/logout", {}).status_code == 303
         assert (
             post(
