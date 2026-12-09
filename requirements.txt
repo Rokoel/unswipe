@@ -9,3 +9,7 @@ networkx
 pytest
 
 APScheduler>=3.10,<4
+SQLAlchemy>=2,<3
+Alembic>=1.13,<2
+ruff
+pytest-cov

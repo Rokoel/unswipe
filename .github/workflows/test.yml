@@ -22,4 +22,21 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q
+      - run: ruff check app matching scripts tests
+      - run: python -m pytest -q --cov=matching --cov-fail-under=90
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp .env.example .env
+      - run: docker compose up --build -d
+      - run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/healthz; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - run: docker compose exec -T app python -m scripts.seed_demo
+      - if: always()
+        run: docker compose down -v

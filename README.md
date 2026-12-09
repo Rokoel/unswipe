@@ -64,11 +64,11 @@ Caddy handles TLS and proxies to the internal app service. Do not expose Postgre
 
 ## Architecture
 
-FastAPI and Jinja2 server-rendered HTML, CSS and vanilla JavaScript; NetworkX duo matching and bounded group optimization; local PostgreSQL 16 accessed by psycopg; APScheduler worker ticks every ten seconds and polls Telegram. The schema is initialized idempotently at startup. No external JavaScript CDN or metrics services. All analytics recorded locally.
+FastAPI and Jinja2 server-rendered HTML, CSS and vanilla JavaScript; NetworkX duo matching and bounded group optimization; local PostgreSQL 16 accessed through SQLAlchemy 2 connection pooling and psycopg queries; APScheduler worker ticks every ten seconds and polls Telegram. Alembic migrations run automatically under a database advisory lock at startup. No external JavaScript CDN or metrics services. All analytics recorded locally.
 
 ## Current demo limitations
 
-This implementation is a compact demo, not a fully validated production implementation of all clauses in MVP_SPEC. Matching uses maximum-weight matching for explicit duo preferences and bounded local search for groups. The current schema uses SQL initialization rather than Alembic/SQLAlchemy. Operator overrides require a reason and cannot bypass safety exclusions. HTTPS and encrypted daily backups require environment configuration. Full database/Telegram integration requires running Docker and providing a real token. TTRPG matching identifies the desired activity, but a game master and rules must still be arranged by the operator.
+This implementation is a compact demo, not a fully validated production implementation of all clauses in MVP_SPEC. Matching uses maximum-weight matching for explicit duo preferences and bounded local search for groups. Operator overrides require a reason and cannot bypass safety exclusions. HTTPS and encrypted daily backups require environment configuration. Real Telegram delivery requires a bot token. The frontend uses vanilla JavaScript rather than HTMX. Database queries are explicit SQL rather than ORM models. TTRPG matching identifies the desired activity, but a game master and rules must still be arranged by the operator.
 
 ### Backups and restoration
 
