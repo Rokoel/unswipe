@@ -8,6 +8,21 @@ from app.db import db, init
 from app.service import run, weekly
 
 
+# Deterministic fictional profiles, with compatible ages and shared interests.
+PROFILES = [
+    ("Анна", 2002, 4, 12, ["Кино", "Музыка", "Книги", "Фотография"]),
+    ("Александр", 2001, 8, 24, ["Кино", "Музыка", "IT", "Настолки"]),
+    ("Мария", 2003, 2, 17, ["Кино", "Книги", "Искусство", "Театр"]),
+    ("Дмитрий", 2002, 11, 5, ["Кино", "Музыка", "Настолки", "TTRPG"]),
+    ("София", 2001, 6, 9, ["Кино", "Книги", "Кофе", "Путешествия"]),
+    ("Михаил", 2003, 9, 21, ["Кино", "Музыка", "Наука", "Шахматы"]),
+    ("Екатерина", 2002, 3, 15, ["Кино", "Музыка", "Танцы", "Рисование"]),
+    ("Артём", 2001, 12, 3, ["Кино", "Музыка", "Гитара", "Игры"]),
+    ("Полина", 2003, 7, 28, ["Кино", "Книги", "Коты", "Дизайн"]),
+    ("Илья", 2002, 10, 11, ["Кино", "Книги", "Спорт", "Кулинария"]),
+]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--users", type=int, default=10)
@@ -28,16 +43,18 @@ def main():
         for i in range(args.users):
             size = 3 if i % 10 < 6 else 2
             goal = "friends" if size == 3 else "dating"
+            name, year, month, day, interests = PROFILES[i % len(PROFILES)]
             u = c.execute(
-                "INSERT INTO users(email,password,status,name,birth,gender,goal,size,districts,budget,interests) VALUES (%s,%s,'active',%s,%s,%s,%s,%s,ARRAY['north'],2,ARRAY['Кино','Музыка','Книги']) ON CONFLICT(email) DO UPDATE SET password=excluded.password RETURNING id",
+                "INSERT INTO users(email,password,status,name,birth,gender,goal,size,districts,budget,interests) VALUES (%s,%s,'active',%s,%s,%s,%s,%s,ARRAY['north'],2,%s) ON CONFLICT(email) DO UPDATE SET password=excluded.password,name=excluded.name,birth=excluded.birth,interests=excluded.interests RETURNING id",
                 (
                     f"demo{i + 1:02}@unswipe.test",
                     hashed,
-                    f"Демо {i + 1}",
-                    date(2002, 1, 1),
+                    name,
+                    date(year, month, day),
                     "m" if i % 2 else "f",
                     goal,
                     size,
+                    interests,
                 ),
             ).fetchone()["id"]
             c.execute(
